@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#0b2a4a">
+<meta name="description" content="Gully Cricket Clash — a free browser cricket game. Bat and bowl vs the computer, a friend on the same device, or online with a room code. No backend, no sign-up.">
+<title>Gully Cricket Clash</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ccircle cx='50' cy='50' r='42' fill='%23c0392b'/%3E%3Cpath d='M28 18 Q50 50 28 82 M72 18 Q50 50 72 82' stroke='%23fff' stroke-width='5' fill='none' stroke-dasharray='7 6'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="css/styles.css">
+</head>
+<body>
+<canvas id="game" aria-label="Cricket game canvas"></canvas>
+
+<!-- Top bar -->
+<header id="topbar">
+  <div id="brand"><span class="brand-ball" aria-hidden="true"></span> Gully Cricket <strong>Clash</strong></div>
+  <div id="topbar-actions">
+    <button id="btn-help" class="icon-btn" title="How to play" aria-label="How to play">?</button>
+    <button id="btn-mute" class="icon-btn" title="Sound on/off" aria-label="Toggle sound">🔊</button>
+    <button id="btn-leave" class="icon-btn wide hidden" title="Leave match">Leave</button>
+  </div>
+</header>
+
+<!-- Scoreboard HUD -->
+<div id="hud" class="hidden" role="status" aria-live="polite">
+  <div id="hud-main">
+    <span id="hud-bat-team" class="hud-team"></span>
+    <span id="hud-score">0/0</span>
+    <span id="hud-overs">(0.0 ov)</span>
+  </div>
+  <div id="hud-sub"></div>
+  <div id="hud-balls" aria-label="This over"></div>
+</div>
+
+<!-- Big centre banner: FOUR! SIX! WICKET! -->
+<div id="banner" class="hidden"><span id="banner-text"></span></div>
+
+<!-- Commentary line -->
+<div id="commentary" class="hidden"></div>
+
+<!-- Toast -->
+<div id="toast" class="hidden" role="alert"></div>
+
+<!-- ============ MENU ============ -->
+<section id="panel-menu" class="panel">
+  <h1 class="title">Gully Cricket<br><span>Clash</span></h1>
+  <p class="tagline">Bat. Bowl. Brag. — right in your browser, no sign-up.</p>
+  <div class="menu-modes">
+    <button class="mode-btn" data-mode="computer">
+      <span class="mode-icon">🤖</span>
+      <span class="mode-text"><strong>Vs Computer</strong><small>Quick match against the AI</small></span>
+    </button>
+    <button class="mode-btn" data-mode="local">
+      <span class="mode-icon">👥</span>
+      <span class="mode-text"><strong>Same Device</strong><small>Two players, pass &amp; play</small></span>
+    </button>
+    <button class="mode-btn" data-mode="online">
+      <span class="mode-icon">🌐</span>
+      <span class="mode-text"><strong>Online Room Code</strong><small>Play a friend anywhere, peer-to-peer</small></span>
+    </button>
+  </div>
+  <p class="fineprint">Keyboard on PC · Touch on mobile · Refresh-safe, nothing is stored after you close the tab.</p>
+</section>
+
+<!-- ============ SETUP ============ -->
+<section id="panel-setup" class="panel hidden">
+  <h2 id="setup-title">Match Setup</h2>
+
+  <div class="setup-block" id="block-team-a">
+    <h3 id="label-team-a">Your team</h3>
+    <div id="teams-a" class="team-grid"></div>
+  </div>
+
+  <div class="setup-block" id="block-team-b">
+    <h3 id="label-team-b">Opponent team</h3>
+    <div id="teams-b" class="team-grid"></div>
+  </div>
+
+  <div class="setup-block" id="block-online-role">
+    <h3>Online room</h3>
+    <div class="segmented" id="online-role">
+      <button data-role="host" class="seg active">Create room</button>
+      <button data-role="guest" class="seg">Join with code</button>
+    </div>
+    <div id="join-code-row" class="hidden">
+      <input id="input-room-code" type="text" maxlength="6" placeholder="ROOM CODE" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="Room code">
+    </div>
+    <p class="hint" id="online-hint">You'll get a code to share with your friend. You choose the match settings.</p>
+  </div>
+
+  <div class="setup-block" id="block-match-settings">
+    <h3>Overs per side</h3>
+    <div class="segmented" id="overs-preset">
+      <button data-overs="1" class="seg">1</button>
+      <button data-overs="2" class="seg active">2</button>
+      <button data-overs="5" class="seg">5</button>
+      <button data-overs="custom" class="seg">Custom</button>
+    </div>
+    <div id="custom-overs-row" class="custom-row hidden">
+      <label>Overs <input id="input-custom-overs" type="number" min="1" max="20" value="3"></label>
+    </div>
+    <h3>Wickets per side</h3>
+    <div class="segmented" id="wickets-preset">
+      <button data-wickets="1" class="seg">1</button>
+      <button data-wickets="3" class="seg active">3</button>
+      <button data-wickets="5" class="seg">5</button>
+      <button data-wickets="10" class="seg">10</button>
+      <button data-wickets="custom" class="seg">Custom</button>
+    </div>
+    <div id="custom-wickets-row" class="custom-row hidden">
+      <label>Wickets <input id="input-custom-wickets" type="number" min="1" max="10" value="4"></label>
+    </div>
+  </div>
+
+  <div class="setup-block" id="block-difficulty">
+    <h3>Computer difficulty</h3>
+    <div class="segmented" id="difficulty">
+      <button data-diff="easy" class="seg">Easy</button>
+      <button data-diff="normal" class="seg active">Normal</button>
+      <button data-diff="hard" class="seg">Hard</button>
+    </div>
+  </div>
+
+  <div class="setup-block" id="block-bat-first">
+    <h3 id="label-bat-first">Who bats first?</h3>
+    <div class="segmented" id="bat-first">
+      <button data-first="a" class="seg active" id="first-a">Me</button>
+      <button data-first="b" class="seg" id="first-b">Opponent</button>
+      <button data-first="toss" class="seg">🪙 Toss</button>
+    </div>
+  </div>
+
+  <p id="setup-error" class="error hidden" role="alert"></p>
+  <div class="panel-actions">
+    <button id="btn-setup-back" class="btn ghost">← Back</button>
+    <button id="btn-start" class="btn primary big">Start Match ▶</button>
+  </div>
+</section>
+
+<!-- ============ ONLINE LOBBY ============ -->
+<section id="panel-lobby" class="panel hidden">
+  <h2 id="lobby-title">Waiting for your friend…</h2>
+  <div id="lobby-code-wrap">
+    <p class="hint">Share this room code:</p>
+    <div id="lobby-code">-----</div>
+    <div class="panel-actions center">
+      <button id="btn-copy-code" class="btn ghost">Copy code</button>
+      <button id="btn-copy-link" class="btn ghost">Copy invite link</button>
+    </div>
+  </div>
+  <p id="lobby-status" class="hint">Connecting…</p>
+  <div class="spinner" aria-hidden="true"></div>
+  <div class="panel-actions">
+    <button id="btn-lobby-cancel" class="btn ghost">Cancel</button>
+    <button id="btn-lobby-start" class="btn primary big hidden">Start Match ▶</button>
+  </div>
+</section>
+
+<!-- ============ PASS & PLAY COVER ============ -->
+<section id="panel-pass" class="panel hidden">
+  <div class="pass-icon">📱</div>
+  <h2 id="pass-title">Pass the device</h2>
+  <p id="pass-text" class="hint"></p>
+  <div class="panel-actions center">
+    <button id="btn-pass-ready" class="btn primary big">I'm ready ▶</button>
+  </div>
+</section>
+
+<!-- ============ INNINGS BREAK ============ -->
+<section id="panel-break" class="panel hidden">
+  <h2 id="break-title">Innings Break</h2>
+  <p id="break-text" class="break-text"></p>
+  <div class="panel-actions center">
+    <button id="btn-break-continue" class="btn primary big">Start 2nd Innings ▶</button>
+  </div>
+</section>
+
+<!-- ============ RESULT ============ -->
+<section id="panel-result" class="panel hidden">
+  <div class="trophy" aria-hidden="true">🏆</div>
+  <h2 id="result-title">Result</h2>
+  <p id="result-text" class="break-text"></p>
+  <p id="result-score" class="hint"></p>
+  <div class="panel-actions center">
+    <button id="btn-rematch" class="btn primary big">Rematch ↻</button>
+    <button id="btn-result-menu" class="btn ghost">Main menu</button>
+  </div>
+</section>
+
+<!-- ============ HELP ============ -->
+<section id="panel-help" class="panel hidden">
+  <h2>How to play</h2>
+  <div class="help-body">
+    <h3>🏏 Batting</h3>
+    <p>Watch the ball and play your shot as it reaches you. Timing is everything — too early or too late and you'll miss or get out.</p>
+    <ul>
+      <li><strong>← / A</strong> Off-side shot &nbsp;·&nbsp; <strong>→ / D</strong> Leg-side shot</li>
+      <li><strong>↑ / W / Space</strong> Straight shot &nbsp;·&nbsp; <strong>↓ / S</strong> Defensive block</li>
+      <li><strong>Mobile:</strong> tap the shot buttons, or swipe on the pitch in the direction you want to hit.</li>
+      <li>Match the shot to the line: leg-side balls go to leg, wide off-side balls go through covers.</li>
+    </ul>
+    <h3>🎯 Bowling</h3>
+    <p>Pick a <strong>line</strong> (where across the stumps), a <strong>length</strong> (where it pitches) and a <strong>delivery</strong> — fast, yorker, bouncer or spin — then bowl. Mix it up: yorkers and bouncers are hard to hit but risky, spin is slower but turns.</p>
+    <h3>🌐 Online</h3>
+    <p>Create a room, share the code, your friend joins from any device. The game connects your browsers directly (peer-to-peer) — there is no game server and nothing is stored. If the host closes the tab, the match ends.</p>
+    <h3>💾 Saving</h3>
+    <p>Refreshing the tab restores your match. Closing the tab deletes it completely.</p>
+  </div>
+  <div class="panel-actions center">
+    <button id="btn-help-close" class="btn primary">Got it</button>
+  </div>
+</section>
+
+<!-- ============ CONFIRM ============ -->
+<section id="panel-confirm" class="panel hidden">
+  <h2 id="confirm-title">Are you sure?</h2>
+  <p id="confirm-text" class="hint"></p>
+  <div class="panel-actions center">
+    <button id="btn-confirm-no" class="btn ghost">No</button>
+    <button id="btn-confirm-yes" class="btn primary">Yes</button>
+  </div>
+</section>
+
+<!-- ============ BOTTOM CONTROLS: BOWLING ============ -->
+<div id="controls-bowling" class="controls hidden">
+  <div class="control-row">
+    <span class="control-label">Line</span>
+    <div class="segmented small" id="bowl-line">
+      <button data-line="-2" class="seg">Wide off</button>
+      <button data-line="-1" class="seg">Off</button>
+      <button data-line="0" class="seg active">Stumps</button>
+      <button data-line="1" class="seg">Leg</button>
+      <button data-line="2" class="seg">Wide leg</button>
+    </div>
+  </div>
+  <div class="control-row">
+    <span class="control-label">Length</span>
+    <div class="segmented small" id="bowl-length">
+      <button data-length="yorker" class="seg">Yorker</button>
+      <button data-length="full" class="seg">Full</button>
+      <button data-length="good" class="seg active">Good</button>
+      <button data-length="short" class="seg">Short</button>
+    </div>
+  </div>
+  <div class="control-row">
+    <span class="control-label">Ball</span>
+    <div class="segmented small" id="bowl-type">
+      <button data-type="fast" class="seg active">⚡ Fast</button>
+      <button data-type="yorker" class="seg">🎯 Yorker</button>
+      <button data-type="bouncer" class="seg">⬆ Bouncer</button>
+      <button data-type="spin" class="seg">🌀 Spin</button>
+    </div>
+    <button id="btn-bowl" class="btn primary bowl-btn">BOWL ▶</button>
+  </div>
+  <p class="controls-hint">Keys: 1–5 line · Q/W/E/R length · Space to bowl</p>
+</div>
+
+<!-- ============ BOTTOM CONTROLS: BATTING ============ -->
+<div id="controls-batting" class="controls hidden">
+  <p id="batting-prompt" class="controls-prompt">Get ready… play your shot as the ball reaches you!</p>
+  <div class="shot-row">
+    <button class="shot-btn" data-shot="off"><span>←</span>Off side</button>
+    <button class="shot-btn main" data-shot="straight"><span>↑</span>Straight</button>
+    <button class="shot-btn" data-shot="leg"><span>→</span>Leg side</button>
+    <button class="shot-btn defend" data-shot="defend"><span>↓</span>Defend</button>
+  </div>
+  <p class="controls-hint">Keys: ← ↑ → ↓ or A W D S · Space = straight · or swipe on the pitch</p>
+</div>
+
+<!-- ============ BOTTOM CONTROLS: WAITING / STATUS ============ -->
+<div id="controls-waiting" class="controls hidden">
+  <p id="waiting-text" class="controls-prompt">Waiting…</p>
+</div>
+
+<noscript><div class="noscript">Gully Cricket Clash needs JavaScript enabled to play.</div></noscript>
+
+<!-- PeerJS: only used for online room-code mode (signalling handshake, then direct browser-to-browser play) -->
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script src="js/state.js"></script>
+<script src="js/audio.js"></script>
+<script src="js/render.js"></script>
+<script src="js/network.js"></script>
+<script src="js/game.js"></script>
+</body>
+</html>

@@ -1,0 +1,827 @@
+/* Gully Cricket Clash — render.js
+   All artwork is smooth vector drawing on a high-DPI canvas:
+   articulated players (bezier torsos, rounded limbs, gradients, shading),
+   a floodlit stadium with crowd, and an animated ball with a motion trail.
+   No images, no pixel art, nothing boxy. */
+(function (global) {
+  'use strict';
+  var GCC = global.GCC || (global.GCC = {});
+  var clamp = GCC.clamp;
+
+  /* ---------- geometry helpers ---------- */
+  function ellipse(c, x, y, rx, ry, fill) {
+    c.beginPath(); c.ellipse(x, y, Math.max(0.1, rx), Math.max(0.1, ry), 0, 0, Math.PI * 2);
+    if (fill) { c.fillStyle = fill; c.fill(); }
+  }
+  function circle(c, x, y, r, fill) { ellipse(c, x, y, r, r, fill); }
+  function limb(c, x1, y1, x2, y2, width, color) {
+    c.beginPath();
+    c.moveTo(x1, y1); c.lineTo(x2, y2);
+    c.lineWidth = Math.max(1, width); c.lineCap = 'round'; c.lineJoin = 'round';
+    c.strokeStyle = color; c.stroke();
+  }
+  function roundRectPath(c, x, y, w, h, r) {
+    r = Math.min(r, w / 2, h / 2);
+    c.beginPath();
+    c.moveTo(x + r, y);
+    c.arcTo(x + w, y, x + w, y + h, r);
+    c.arcTo(x + w, y + h, x, y + h, r);
+    c.arcTo(x, y + h, x, y, r);
+    c.arcTo(x, y, x + w, y, r);
+    c.closePath();
+  }
+  function lerp(a, b, t) { return a + (b - a) * t; }
+  function easeOut(t) { return 1 - Math.pow(1 - t, 3); }
+  function easeInOut(t) { return t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2; }
+
+  var SKIN = ['#8d5524', '#a9713f', '#c68642', '#e0ac69', '#6f4423'];
+
+  /* ---------- crowd (pre-generated, deterministic) ---------- */
+  var crowd = [];
+  (function buildCrowd() {
+    var seed = 42;
+    function rnd() { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; }
+    var palette = ['#f4d35e', '#ee964b', '#faf0ca', '#90e0a8', '#7ec8e3', '#f28482', '#ffffff', '#cdb4db', '#ffd6a5'];
+    for (var i = 0; i < 900; i++) {
+      crowd.push({
+        u: rnd(), v: Math.pow(rnd(), 0.8),
+        color: palette[Math.floor(rnd() * palette.length)],
+        phase: rnd() * Math.PI * 2, size: 0.7 + rnd() * 0.7
+      });
+    }
+  })();
+
+  /* ---------- layout ---------- */
+  function layout(W, H, scene) {
+    var reserve = (scene && scene.reserveBottom) || 0;
+    var groundBottom = H - reserve;
+    var horizon = H * 0.295;
+    var cx = W / 2;
+    var farY = horizon + (groundBottom - horizon) * 0.30;   // batsman's crease
+    var nearY = groundBottom - Math.max(14, H * 0.02);      // bowler's crease
+    var batH = clamp(Math.min(H * 0.21, W * 0.30), 92, 196);
+    return {
+      W: W, H: H, cx: cx, horizon: horizon, groundBottom: groundBottom,
+      farY: farY, nearY: nearY,
+      pitchHalfFar: clamp(W * 0.052, 24, 64),
+      pitchHalfNear: clamp(W * 0.155, 62, 210),
+      batH: batH, bowlH: batH * 1.52
+    };
+  }
+
+  /* ---------- stadium ---------- */
+  function drawStadium(c, L, now, excitement) {
+    var W = L.W, H = L.H;
+    // Dusk sky
+    var sky = c.createLinearGradient(0, 0, 0, L.horizon * 1.25);
+    sky.addColorStop(0, '#0a1e42');
+    sky.addColorStop(0.55, '#173d75');
+    sky.addColorStop(0.85, '#7a4a7e');
+    sky.addColorStop(1, '#e8833a');
+    c.fillStyle = sky;
+    c.fillRect(0, 0, W, L.horizon + 2);
+
+    // Soft clouds
+    c.save();
+    c.globalAlpha = 0.16; c.fillStyle = '#ffffff';
+    for (var i = 0; i < 5; i++) {
+      var cloudX = ((i * 0.23 + now * 0.000004) % 1.15) * W;
+      var cloudY = H * (0.045 + (i % 3) * 0.035);
+      ellipse(c, cloudX, cloudY, W * 0.09, H * 0.016);
+      ellipse(c, cloudX + W * 0.05, cloudY + 4, W * 0.06, H * 0.013);
+    }
+    c.restore();
+
+    // Stands: three sweeping tiers
+    var standTop = H * 0.085;
+    var tiers = [
+      { y0: standTop, y1: H * 0.165, shade: '#1d3557' },
+      { y0: H * 0.165, y1: H * 0.235, shade: '#24406b' },
+      { y0: H * 0.235, y1: L.horizon, shade: '#2b4a7a' }
+    ];
+    tiers.forEach(function (tier) {
+      var g = c.createLinearGradient(0, tier.y0, 0, tier.y1);
+      g.addColorStop(0, tier.shade); g.addColorStop(1, '#152a4a');
+      c.fillStyle = g;
+      c.beginPath();
+      c.moveTo(-W * 0.04, tier.y1);
+      c.quadraticCurveTo(L.cx, tier.y0 - H * 0.028, W * 1.04, tier.y1);
+      c.lineTo(W * 1.04, tier.y1 + 2); c.lineTo(-W * 0.04, tier.y1 + 2);
+      c.closePath(); c.fill();
+    });
+    // Roof line
+    c.beginPath();
+    c.moveTo(-W * 0.04, standTop + H * 0.012);
+    c.quadraticCurveTo(L.cx, standTop - H * 0.045, W * 1.04, standTop + H * 0.012);
+    c.lineWidth = Math.max(3, H * 0.008); c.strokeStyle = 'rgba(255,255,255,0.35)'; c.stroke();
+
+    // Crowd dots with a gentle bob (bigger when excited)
+    var bobAmp = 0.8 + excitement * 3.2;
+    for (var j = 0; j < crowd.length; j++) {
+      var p = crowd[j];
+      var x = p.u * W;
+      var curveDip = Math.pow(Math.abs(p.u - 0.5) * 2, 2) * H * 0.03;
+      var y = standTop + H * 0.018 + p.v * (L.horizon - standTop - H * 0.03) + curveDip;
+      if (y > L.horizon - 3) continue;
+      var bob = Math.sin(now * (0.002 + excitement * 0.006) + p.phase) * bobAmp;
+      c.globalAlpha = 0.75;
+      circle(c, x, y + bob, Math.max(1.1, H * 0.0032 * p.size), p.color);
+    }
+    c.globalAlpha = 1;
+
+    // Floodlights
+    [0.07, 0.93].forEach(function (u) {
+      var fx = u * W, fy = H * 0.055;
+      limb(c, fx, fy + H * 0.02, fx, L.horizon, Math.max(3, W * 0.005), '#3a4a63');
+      var glow = c.createRadialGradient(fx, fy, 2, fx, fy, W * 0.17);
+      glow.addColorStop(0, 'rgba(255,246,200,0.55)');
+      glow.addColorStop(1, 'rgba(255,246,200,0)');
+      c.fillStyle = glow;
+      c.fillRect(fx - W * 0.17, fy - W * 0.17, W * 0.34, W * 0.34);
+      roundRectPath(c, fx - W * 0.028, fy - H * 0.018, W * 0.056, H * 0.036, 5);
+      c.fillStyle = '#22314d'; c.fill();
+      for (var r = 0; r < 2; r++) for (var col = 0; col < 4; col++) {
+        circle(c, fx - W * 0.019 + col * W * 0.0125, fy - H * 0.008 + r * H * 0.016,
+          Math.max(1.6, W * 0.0035), '#fff6c8');
+      }
+    });
+
+    // Scoreboard
+    var sbW = clamp(W * 0.17, 92, 190), sbH = sbW * 0.42;
+    roundRectPath(c, L.cx - sbW / 2, H * 0.028, sbW, sbH, 8);
+    c.fillStyle = 'rgba(5,18,36,0.92)'; c.fill();
+    c.strokeStyle = 'rgba(255,183,3,0.75)'; c.lineWidth = 2; c.stroke();
+    c.fillStyle = '#ffb703';
+    c.font = '800 ' + Math.round(sbH * 0.34) + 'px "Segoe UI", system-ui, sans-serif';
+    c.textAlign = 'center'; c.textBaseline = 'middle';
+    c.fillText('GULLY CLASH', L.cx, H * 0.028 + sbH / 2);
+  }
+
+  function drawOutfield(c, L) {
+    var W = L.W;
+    var g = c.createRadialGradient(L.cx, L.horizon, 40, L.cx, L.groundBottom, Math.max(W, L.H) * 0.85);
+    g.addColorStop(0, '#3f9e4d');
+    g.addColorStop(0.55, '#2e8540');
+    g.addColorStop(1, '#1e6330');
+    c.fillStyle = g;
+    c.fillRect(0, L.horizon, W, L.H - L.horizon);
+
+    // Mowing stripes radiating from the pitch
+    c.save();
+    c.beginPath(); c.rect(0, L.horizon, W, L.H - L.horizon); c.clip();
+    for (var i = -7; i <= 7; i++) {
+      if (i % 2 === 0) continue;
+      c.beginPath();
+      c.moveTo(L.cx, L.horizon - 10);
+      c.lineTo(L.cx + i * W * 0.11, L.H);
+      c.lineTo(L.cx + (i + 1) * W * 0.11, L.H);
+      c.closePath();
+      c.fillStyle = 'rgba(255,255,255,0.055)';
+      c.fill();
+    }
+    c.restore();
+
+    // Boundary rope
+    c.beginPath();
+    c.ellipse(L.cx, L.horizon + (L.groundBottom - L.horizon) * 0.52,
+      W * 0.52, (L.groundBottom - L.horizon) * 0.55, 0, Math.PI * 0.06, Math.PI * 0.94);
+    c.lineWidth = Math.max(3, L.H * 0.006);
+    c.setLineDash([14, 9]);
+    c.strokeStyle = 'rgba(255,255,255,0.85)';
+    c.stroke();
+    c.setLineDash([]);
+
+    // Ad boards along the far boundary
+    var boards = [
+      { t: 'GULLY', bg: '#ffb703', fg: '#3a2400' },
+      { t: 'CLASH', bg: '#118ab2', fg: '#ffffff' },
+      { t: 'PLAY FREE', bg: '#ef476f', fg: '#ffffff' },
+      { t: 'NO SIGN-UP', bg: '#06d6a0', fg: '#04302b' },
+      { t: 'GULLY', bg: '#7b2cbf', fg: '#ffffff' }
+    ];
+    var bw = W / boards.length;
+    boards.forEach(function (b, idx) {
+      var x = idx * bw, y = L.horizon - L.H * 0.004, bh = clamp(L.H * 0.032, 16, 30);
+      c.fillStyle = b.bg;
+      c.fillRect(x + 1, y, bw - 2, bh);
+      c.fillStyle = b.fg;
+      c.font = '800 ' + Math.round(bh * 0.52) + 'px "Segoe UI", system-ui, sans-serif';
+      c.textAlign = 'center'; c.textBaseline = 'middle';
+      c.fillText(b.t, x + bw / 2, y + bh / 2 + 1);
+    });
+  }
+
+  function drawPitch(c, L) {
+    var topY = L.farY - L.batH * 0.34;
+    var botY = L.nearY + L.H * 0.035;
+    var g = c.createLinearGradient(0, topY, 0, botY);
+    g.addColorStop(0, '#d9b878');
+    g.addColorStop(0.5, '#e6c98c');
+    g.addColorStop(1, '#cfa964');
+    c.beginPath();
+    c.moveTo(L.cx - L.pitchHalfFar, topY);
+    c.lineTo(L.cx + L.pitchHalfFar, topY);
+    c.lineTo(L.cx + L.pitchHalfNear, botY);
+    c.lineTo(L.cx - L.pitchHalfNear, botY);
+    c.closePath();
+    c.fillStyle = g; c.fill();
+    c.strokeStyle = 'rgba(120,85,30,0.35)'; c.lineWidth = 1.5; c.stroke();
+
+    // Worn patches
+    c.save(); c.globalAlpha = 0.16; c.fillStyle = '#a87f3d';
+    ellipse(c, L.cx, lerp(topY, botY, 0.32), L.pitchHalfFar * 0.75, L.H * 0.02);
+    ellipse(c, L.cx, lerp(topY, botY, 0.72), L.pitchHalfNear * 0.55, L.H * 0.03);
+    c.restore();
+
+    // Creases
+    function halfAt(y) {
+      var t = (y - topY) / (botY - topY);
+      return lerp(L.pitchHalfFar, L.pitchHalfNear, clamp(t, 0, 1));
+    }
+    c.strokeStyle = 'rgba(255,255,255,0.9)';
+    [L.farY + L.batH * 0.035, L.farY - L.batH * 0.16, L.nearY - L.bowlH * 0.05].forEach(function (y, i) {
+      var half = halfAt(y) * (i === 1 ? 1.25 : 1.05);
+      c.beginPath(); c.moveTo(L.cx - half, y); c.lineTo(L.cx + half, y);
+      c.lineWidth = i === 1 ? 2.4 : 3.2; c.stroke();
+    });
+  }
+
+  function drawStumps(c, x, y, h, broken) {
+    // y = base of stumps. Three rounded stumps + bails.
+    var w = h * 0.085, gap = h * 0.115;
+    var g = c.createLinearGradient(x - gap, y - h, x + gap, y);
+    g.addColorStop(0, '#ffd166'); g.addColorStop(1, '#e09f3e');
+    [-gap, 0, gap].forEach(function (dx, i) {
+      var tilt = broken && i === 1 ? 0.5 : broken && i === 2 ? 0.22 : 0;
+      c.save();
+      c.translate(x + dx, y); c.rotate(tilt);
+      roundRectPath(c, -w / 2, -h, w, h, w / 2);
+      c.fillStyle = g; c.fill();
+      c.fillStyle = 'rgba(160,40,40,0.85)';
+      c.fillRect(-w / 2, -h * 0.82, w, h * 0.07);
+      c.restore();
+    });
+    if (!broken) {
+      [-gap / 2, gap / 2].forEach(function (dx) {
+        roundRectPath(c, x + dx - gap * 0.42, y - h - h * 0.045, gap * 0.84, h * 0.045, h * 0.02);
+        c.fillStyle = '#f4e3b2'; c.fill();
+      });
+    }
+  }
+
+  /* ---------- player body parts ---------- */
+  function drawTorso(c, hipX, hipY, shoX, shoY, width, team, backNumber) {
+    var wHip = width * 0.82, wSho = width;
+    var g = c.createLinearGradient(shoX - wSho, shoY, shoX + wSho, hipY);
+    g.addColorStop(0, team.primary);
+    g.addColorStop(0.55, team.primary);
+    g.addColorStop(1, team.dark);
+    c.beginPath();
+    c.moveTo(shoX - wSho, shoY + width * 0.12);
+    c.quadraticCurveTo(shoX - wSho * 1.02, (shoY + hipY) / 2, hipX - wHip, hipY);
+    c.quadraticCurveTo(hipX, hipY + width * 0.22, hipX + wHip, hipY);
+    c.quadraticCurveTo(shoX + wSho * 1.02, (shoY + hipY) / 2, shoX + wSho, shoY + width * 0.12);
+    c.quadraticCurveTo(shoX, shoY - width * 0.3, shoX - wSho, shoY + width * 0.12);
+    c.closePath();
+    c.fillStyle = g; c.fill();
+    // Side shading + trim stripe
+    c.save(); c.clip();
+    c.fillStyle = 'rgba(0,0,0,0.18)';
+    c.fillRect(shoX + wSho * 0.35, shoY - width * 0.3, wSho * 0.8, hipY - shoY + width * 0.4);
+    c.fillStyle = team.trim;
+    c.globalAlpha = 0.9;
+    c.fillRect(shoX - wSho, hipY - width * 0.16, wSho * 2, width * 0.13);
+    c.globalAlpha = 1;
+    c.restore();
+    if (backNumber) {
+      c.fillStyle = 'rgba(255,255,255,0.92)';
+      c.font = '900 ' + Math.round(width * 1.05) + 'px "Segoe UI", system-ui, sans-serif';
+      c.textAlign = 'center'; c.textBaseline = 'middle';
+      c.fillText(backNumber, shoX, (shoY + hipY) / 2 + width * 0.05);
+    }
+  }
+
+  function drawHead(c, x, y, r, skin, opts) {
+    opts = opts || {};
+    // Neck
+    limb(c, x, y + r * 0.55, x, y + r * 1.25, r * 0.72, skin);
+    // Face/head with soft shading
+    var g = c.createRadialGradient(x - r * 0.35, y - r * 0.4, r * 0.2, x, y, r * 1.25);
+    g.addColorStop(0, shade(skin, 1.18));
+    g.addColorStop(1, shade(skin, 0.82));
+    circle(c, x, y, r, g);
+    // Ears
+    circle(c, x - r * 0.98, y + r * 0.08, r * 0.24, shade(skin, 0.9));
+    circle(c, x + r * 0.98, y + r * 0.08, r * 0.24, shade(skin, 0.9));
+
+    if (opts.helmet) {
+      var team = opts.team;
+      // Helmet dome
+      var hg = c.createLinearGradient(x - r, y - r * 1.25, x + r, y + r * 0.4);
+      hg.addColorStop(0, shade(team.primary, 1.25));
+      hg.addColorStop(1, team.dark);
+      c.beginPath();
+      c.arc(x, y - r * 0.08, r * 1.14, Math.PI * 0.98, Math.PI * 2.02);
+      c.quadraticCurveTo(x + r * 1.12, y + r * 0.42, x + r * 0.78, y + r * 0.5);
+      c.lineTo(x - r * 0.78, y + r * 0.5);
+      c.quadraticCurveTo(x - r * 1.12, y + r * 0.42, x - r * 1.14, y - r * 0.08);
+      c.closePath();
+      c.fillStyle = hg; c.fill();
+      // Peak
+      c.beginPath();
+      c.ellipse(x, y - r * 0.32, r * 1.22, r * 0.3, 0, 0, Math.PI);
+      c.fillStyle = team.dark; c.fill();
+      // Grille
+      c.strokeStyle = 'rgba(220,228,238,0.95)';
+      c.lineWidth = Math.max(1.2, r * 0.09);
+      for (var i = -2; i <= 2; i++) {
+        c.beginPath();
+        c.moveTo(x + i * r * 0.34, y - r * 0.28);
+        c.quadraticCurveTo(x + i * r * 0.4, y + r * 0.55, x + i * r * 0.3, y + r * 0.98);
+        c.stroke();
+      }
+      [0.05, 0.42, 0.78].forEach(function (v) {
+        c.beginPath();
+        c.moveTo(x - r * 0.82, y + r * v);
+        c.quadraticCurveTo(x, y + r * (v + 0.14), x + r * 0.82, y + r * v);
+        c.stroke();
+      });
+    } else if (opts.cap) {
+      var cg = c.createLinearGradient(x - r, y - r, x + r, y);
+      cg.addColorStop(0, shade(opts.team.primary, 1.2));
+      cg.addColorStop(1, opts.team.dark);
+      c.beginPath();
+      c.arc(x, y - r * 0.12, r * 1.05, Math.PI, Math.PI * 2);
+      c.closePath(); c.fillStyle = cg; c.fill();
+      c.beginPath();
+      c.ellipse(x, y - r * 0.14, r * 1.28, r * 0.32, 0, 0, Math.PI);
+      c.fillStyle = opts.team.dark; c.fill();
+      circle(c, x, y - r * 1.14, r * 0.16, opts.team.trim);
+    } else {
+      // Hair
+      c.beginPath();
+      c.arc(x, y - r * 0.18, r * 1.02, Math.PI * 0.95, Math.PI * 2.05);
+      c.quadraticCurveTo(x + r * 0.7, y - r * 0.52, x, y - r * 0.46);
+      c.quadraticCurveTo(x - r * 0.7, y - r * 0.52, x - r * 1.02, y - r * 0.18);
+      c.closePath();
+      c.fillStyle = opts.hair || '#201612'; c.fill();
+    }
+    if (!opts.helmet && !opts.back) {
+      // Simple friendly face
+      circle(c, x - r * 0.34, y + r * 0.12, r * 0.09, '#241a12');
+      circle(c, x + r * 0.34, y + r * 0.12, r * 0.09, '#241a12');
+      c.beginPath();
+      c.arc(x, y + r * 0.34, r * 0.34, Math.PI * 0.15, Math.PI * 0.85);
+      c.lineWidth = Math.max(1.2, r * 0.09); c.strokeStyle = 'rgba(60,32,18,0.8)'; c.stroke();
+    }
+  }
+
+  // Lighten/darken a #rrggbb colour by a factor.
+  function shade(hex, f) {
+    var n = parseInt(hex.slice(1), 16);
+    var r = clamp(Math.round(((n >> 16) & 255) * f), 0, 255);
+    var g = clamp(Math.round(((n >> 8) & 255) * f), 0, 255);
+    var b = clamp(Math.round((n & 255) * f), 0, 255);
+    return 'rgb(' + r + ',' + g + ',' + b + ')';
+  }
+
+  function drawArm(c, shoX, shoY, elbX, elbY, handX, handY, h, team, skin, glove) {
+    var upperW = h * 0.075, foreW = h * 0.06;
+    limb(c, shoX, shoY, elbX, elbY, upperW, team.primary);           // sleeve
+    limb(c, elbX, elbY, handX, handY, foreW, skin);                   // forearm
+    if (glove) {
+      ellipse(c, handX, handY, h * 0.042, h * 0.055, '#f5f2e8');
+      c.strokeStyle = 'rgba(0,0,0,0.18)'; c.lineWidth = 1;
+      c.beginPath(); c.ellipse(handX, handY, h * 0.042, h * 0.055, 0, 0, Math.PI * 2); c.stroke();
+    } else {
+      circle(c, handX, handY, h * 0.04, skin);
+    }
+  }
+
+  function drawLeg(c, hipX, hipY, kneeX, kneeY, footX, footY, h, team, pads) {
+    limb(c, hipX, hipY, kneeX, kneeY, h * 0.105, team.dark);          // thigh (trousers)
+    limb(c, kneeX, kneeY, footX, footY - h * 0.02, h * 0.085, team.dark);
+    if (pads) {
+      // Batting pad: cream, rounded, with straps — drawn over the shin/thigh front.
+      var px = (kneeX + footX) / 2, py = (kneeY + footY) / 2;
+      var ang = Math.atan2(footY - kneeY, footX - kneeX) - Math.PI / 2;
+      c.save(); c.translate(px, py); c.rotate(ang);
+      var pw = h * 0.115, ph = h * 0.34;
+      var g = c.createLinearGradient(-pw / 2, 0, pw / 2, 0);
+      g.addColorStop(0, '#efe9da'); g.addColorStop(0.5, '#fbf8ef'); g.addColorStop(1, '#d9d0ba');
+      roundRectPath(c, -pw / 2, -ph / 2, pw, ph, pw * 0.42);
+      c.fillStyle = g; c.fill();
+      c.strokeStyle = 'rgba(120,105,70,0.4)'; c.lineWidth = 1; c.stroke();
+      c.fillStyle = 'rgba(120,105,70,0.35)';
+      [-0.28, 0, 0.28].forEach(function (v) { c.fillRect(-pw / 2, ph * v - 1.5, pw, 3); });
+      c.restore();
+    }
+    // Shoe
+    ellipse(c, footX + h * 0.015, footY - h * 0.012, h * 0.062, h * 0.026, '#f2f2f2');
+    ellipse(c, footX + h * 0.015, footY - h * 0.004, h * 0.062, h * 0.014, team.trim);
+  }
+
+  function shadow(c, x, y, w) {
+    c.save(); c.globalAlpha = 0.28;
+    ellipse(c, x, y, w, w * 0.16, '#0c3d1c');
+    c.restore();
+  }
+
+  /* ---------- batsman (front view, far end) ---------- */
+  function drawBatsman(c, x, y, h, team, pose) {
+    // pose: { crouch 0..1, swing -1..1 (progress), swingDir, tap }
+    var skin = SKIN[1];
+    var crouch = pose.crouch || 0;
+    var hipY = y - h * (0.52 - crouch * 0.07);
+    var shoY = hipY - h * 0.30;
+    var lean = (pose.swing || 0) * h * 0.05;
+    var shoX = x + lean;
+    shadow(c, x, y + h * 0.015, h * 0.34);
+
+    // Legs in stance; front leg steps into the shot.
+    var step = Math.abs(pose.swing || 0) * h * 0.1;
+    var frontFootX = x - h * 0.13 - step * (pose.swingDir === 'leg' ? 0.2 : 1);
+    var backFootX = x + h * 0.15 + step * (pose.swingDir === 'leg' ? 1 : 0.2);
+    drawLeg(c, x + h * 0.07, hipY, x + h * 0.17, y - h * 0.27, backFootX, y, h, team, true);
+    drawLeg(c, x - h * 0.07, hipY, x - h * 0.16, y - h * 0.27, frontFootX, y, h, team, true);
+
+    drawTorso(c, x, hipY, shoX, shoY, h * 0.155, team, null);
+
+    // Bat + hands: stance tap, backlift, then swing sweep by direction.
+    var swing = pose.swing || 0; // 0 = stance, 1 = full follow-through
+    var handBaseX = x + h * 0.1, handBaseY = hipY + h * 0.04;
+    var batAngle; // radians from straight-down, + = toward leg side (screen right)
+    var handX = handBaseX, handY = handBaseY;
+    if (swing <= 0) {
+      var tap = Math.sin(pose.tap || 0) * 0.06;
+      batAngle = 0.38 + tap - (pose.backlift || 0) * 0.85;
+      handY -= (pose.backlift || 0) * h * 0.1;
+    } else {
+      var s = easeOut(clamp(swing, 0, 1));
+      if (pose.swingDir === 'off')       { batAngle = lerp(-0.5, -2.25, s); handX = lerp(handBaseX, x - h * 0.24, s); handY = lerp(handBaseY, shoY + h * 0.16, s); }
+      else if (pose.swingDir === 'leg')  { batAngle = lerp(0.5, 2.35, s);   handX = lerp(handBaseX, x + h * 0.26, s); handY = lerp(handBaseY, shoY + h * 0.1, s); }
+      else if (pose.swingDir === 'defend') { batAngle = lerp(0.3, 0.05, s); handX = lerp(handBaseX, x - h * 0.02, s); handY = lerp(handBaseY, hipY + h * 0.1, s); }
+      else /* straight */                { batAngle = lerp(-0.45, 0.55, s); handX = lerp(handBaseX, x + h * 0.02, s); handY = lerp(handBaseY, hipY - h * 0.05, s); }
+    }
+    // Arms to the bat handle (gloved hands together)
+    drawArm(c, shoX + h * 0.13, shoY + h * 0.04, shoX + h * 0.2, (shoY + handY) / 2, handX, handY, h, team, skin, true);
+    drawArm(c, shoX - h * 0.13, shoY + h * 0.04, shoX - h * 0.05, (shoY + handY) / 2 + h * 0.03, handX - h * 0.02, handY - h * 0.03, h, team, skin, true);
+    drawBat(c, handX, handY, h * 0.46, batAngle, team);
+
+    drawHead(c, shoX, shoY - h * 0.115, h * 0.082, skin, { helmet: true, team: team });
+  }
+
+  function drawBat(c, handX, handY, len, angle, team) {
+    c.save();
+    c.translate(handX, handY);
+    c.rotate(angle);
+    // Handle
+    limb(c, 0, -len * 0.06, 0, len * 0.3, len * 0.045, '#3a3a3a');
+    // Blade with wood gradient + coloured sticker
+    var bw = len * 0.17;
+    var g = c.createLinearGradient(-bw / 2, 0, bw / 2, 0);
+    g.addColorStop(0, '#d9b878'); g.addColorStop(0.5, '#f0d9a0'); g.addColorStop(1, '#c8a45c');
+    roundRectPath(c, -bw / 2, len * 0.26, bw, len * 0.74, bw * 0.32);
+    c.fillStyle = g; c.fill();
+    c.strokeStyle = 'rgba(120,85,30,0.45)'; c.lineWidth = 1; c.stroke();
+    c.fillStyle = team.trim;
+    roundRectPath(c, -bw * 0.32, len * 0.42, bw * 0.64, len * 0.3, bw * 0.2);
+    c.fill();
+    c.restore();
+  }
+
+  /* ---------- bowler (back view, foreground) ---------- */
+  function drawBowler(c, x, y, h, team, pose) {
+    // pose: { runPhase, armAngle, lean, crouch, holdingBall }
+    var skin = SKIN[0];
+    var crouch = pose.crouch || 0;
+    var hipY = y - h * (0.52 - crouch * 0.06);
+    var shoY = hipY - h * 0.30;
+    var leanX = (pose.lean || 0) * h * 0.06;
+    var shoX = x + leanX;
+    shadow(c, x, y + h * 0.015, h * 0.36);
+
+    var rp = pose.runPhase || 0;
+    var stride = Math.sin(rp) * h * 0.17;
+    var liftL = Math.max(0, Math.sin(rp + Math.PI)) * h * 0.09;
+    var liftR = Math.max(0, Math.sin(rp)) * h * 0.09;
+    // Legs (trousers, no pads)
+    drawLeg(c, x - h * 0.07, hipY, x - h * 0.1 + stride * 0.5, y - h * 0.27 - liftL * 0.5, x - h * 0.09 + stride, y - liftL, h, team, false);
+    drawLeg(c, x + h * 0.07, hipY, x + h * 0.1 - stride * 0.5, y - h * 0.27 - liftR * 0.5, x + h * 0.09 - stride, y - liftR, h, team, false);
+
+    drawTorso(c, x, hipY, shoX, shoY, h * 0.165, team, '7');
+
+    // Non-bowling arm pumps opposite the run.
+    var pump = Math.sin(rp) * 0.7;
+    var leftHandX = shoX - h * 0.24, leftHandY = shoY + h * (0.3 + pump * 0.08);
+    drawArm(c, shoX - h * 0.15, shoY + h * 0.04, shoX - h * 0.26, shoY + h * 0.2, leftHandX, leftHandY, h, team, skin, false);
+
+    // Bowling arm: angle 0 = straight up, PI = straight down.
+    var a = pose.armAngle != null ? pose.armAngle : Math.PI * 0.92;
+    var armLen = h * 0.36;
+    var shoRX = shoX + h * 0.15, shoRY = shoY + h * 0.04;
+    var handX = shoRX + Math.sin(a) * armLen;
+    var handY = shoRY - Math.cos(a) * armLen;
+    var elbX = shoRX + Math.sin(a - 0.18) * armLen * 0.55;
+    var elbY = shoRY - Math.cos(a - 0.18) * armLen * 0.55;
+    drawArm(c, shoRX, shoRY, elbX, elbY, handX, handY, h, team, skin, false);
+
+    drawHead(c, shoX, shoY - h * 0.115, h * 0.082, skin, { back: true, hair: '#17100b' });
+
+    return { handX: handX, handY: handY };
+  }
+
+  /* ---------- keeper & fielders ---------- */
+  function drawKeeper(c, x, y, h, team, pose) {
+    var skin = SKIN[2];
+    var rise = pose.rise || 0; // 0 crouched, 1 standing with ball taken
+    var hipY = y - h * (0.34 + rise * 0.18);
+    var shoY = hipY - h * 0.27;
+    shadow(c, x, y + h * 0.015, h * 0.32);
+    drawLeg(c, x - h * 0.08, hipY, x - h * 0.2, y - h * 0.2, x - h * 0.19, y, h, team, true);
+    drawLeg(c, x + h * 0.08, hipY, x + h * 0.2, y - h * 0.2, x + h * 0.19, y, h, team, true);
+    drawTorso(c, x, hipY, x, shoY, h * 0.15, team, null);
+    var gloveY = y - h * (0.16 + rise * 0.3);
+    var spread = h * (0.13 - rise * 0.07);
+    drawArm(c, x - h * 0.13, shoY + h * 0.04, x - h * 0.2, (shoY + gloveY) / 2, x - spread, gloveY, h, team, skin, true);
+    drawArm(c, x + h * 0.13, shoY + h * 0.04, x + h * 0.2, (shoY + gloveY) / 2, x + spread, gloveY, h, team, skin, true);
+    drawHead(c, x, shoY - h * 0.11, h * 0.08, skin, { helmet: true, team: team });
+    return { gloveX: x, gloveY: gloveY };
+  }
+
+  function drawFielder(c, x, y, h, team, now, seedPhase, celebrate) {
+    var skin = SKIN[seedPhase % SKIN.length];
+    var sway = Math.sin(now * 0.0016 + seedPhase * 2.1) * h * 0.012;
+    var jump = celebrate ? Math.abs(Math.sin(now * 0.012 + seedPhase)) * h * 0.09 : 0;
+    var yy = y - jump;
+    var hipY = yy - h * 0.5, shoY = hipY - h * 0.29;
+    shadow(c, x, y + h * 0.015, h * 0.3);
+    drawLeg(c, x - h * 0.07, hipY, x - h * 0.14, yy - h * 0.26, x - h * 0.16, yy, h, team, false);
+    drawLeg(c, x + h * 0.07, hipY, x + h * 0.14, yy - h * 0.26, x + h * 0.16, yy, h, team, false);
+    drawTorso(c, x + sway, hipY, x + sway, shoY, h * 0.145, team, null);
+    if (celebrate) {
+      drawArm(c, x - h * 0.13, shoY + h * 0.04, x - h * 0.24, shoY - h * 0.12, x - h * 0.27, shoY - h * 0.3, h, team, skin, false);
+      drawArm(c, x + h * 0.13, shoY + h * 0.04, x + h * 0.24, shoY - h * 0.12, x + h * 0.27, shoY - h * 0.3, h, team, skin, false);
+    } else {
+      // Ready position: hands low in front.
+      drawArm(c, x - h * 0.13, shoY + h * 0.04, x - h * 0.18, shoY + h * 0.2, x - h * 0.05, hipY + h * 0.08, h, team, skin, false);
+      drawArm(c, x + h * 0.13, shoY + h * 0.04, x + h * 0.18, shoY + h * 0.2, x + h * 0.05, hipY + h * 0.08, h, team, skin, false);
+    }
+    drawHead(c, x + sway, shoY - h * 0.11, h * 0.08, skin, { cap: true, team: team });
+  }
+
+  /* ---------- ball ---------- */
+  function drawBall(c, x, y, r, spinAngle) {
+    c.save();
+    c.globalAlpha = 0.3;
+    ellipse(c, x, y + r * 1.6, r * 0.95, r * 0.32, '#0c3d1c');
+    c.restore();
+    var g = c.createRadialGradient(x - r * 0.4, y - r * 0.45, r * 0.15, x, y, r * 1.3);
+    g.addColorStop(0, '#e74c3c');
+    g.addColorStop(0.6, '#c0392b');
+    g.addColorStop(1, '#7e1f16');
+    circle(c, x, y, r, g);
+    // Seam
+    c.save();
+    c.translate(x, y); c.rotate(spinAngle || 0);
+    c.strokeStyle = 'rgba(255,255,255,0.9)';
+    c.lineWidth = Math.max(1, r * 0.14);
+    c.setLineDash([r * 0.32, r * 0.26]);
+    c.beginPath(); c.ellipse(0, 0, r * 0.62, r * 0.95, 0, 0, Math.PI * 2); c.stroke();
+    c.restore();
+    circle(c, x - r * 0.38, y - r * 0.42, r * 0.22, 'rgba(255,255,255,0.55)');
+  }
+
+  /* ---------- scene animation ----------
+     scene: {
+       phase: 'idle'|'runup'|'delivery'|'outcome',
+       phaseStart: timestamp, runupMs, deliveryMs, outcomeMs,
+       delivery, shotDirection, outcome,
+       battingTeam, bowlingTeam, reserveBottom, showTimingRing,
+       excitement: 0..1, celebrate: bool
+     } */
+  function ballPath(L, scene, bowlerHand) {
+    var d = scene.delivery || { line: 0, length: 'good', type: 'fast' };
+    var release = { x: L.cx + L.pitchHalfNear * 0.3 + L.bowlH * 0.17, y: L.nearY - L.bowlH * 0.94, r: L.bowlH * 0.042 };
+    var lineX = L.cx + d.line * L.pitchHalfFar * 0.62;
+    var bounceT = d.length === 'yorker' ? 0.94 : d.length === 'full' ? 0.8 : d.length === 'short' ? 0.44 : 0.63;
+    var bounce = {
+      x: lerp(release.x, lineX, bounceT),
+      y: lerp(L.nearY - L.bowlH * 0.1, L.farY, bounceT),
+      r: lerp(release.r, L.batH * 0.045, bounceT)
+    };
+    var contactH = d.type === 'bouncer' ? 0.78 : d.length === 'yorker' ? 0.1 : d.length === 'short' ? 0.62 : 0.34;
+    var contact = { x: lineX, y: L.farY - L.batH * contactH, r: L.batH * 0.045 };
+    return { release: release, bounce: bounce, contact: contact, bounceT: bounceT };
+  }
+
+  function deliveryBallPos(L, scene, path, t) {
+    // t: 0 at release, 1 at contact. Two arcs: release->bounce->contact.
+    var d = scene.delivery;
+    var x, y, r;
+    if (t < path.bounceT) {
+      var u = t / path.bounceT;
+      x = lerp(path.release.x, path.bounce.x, u);
+      y = lerp(path.release.y, path.bounce.y, u) - Math.sin(u * Math.PI) * L.H * 0.045;
+      r = lerp(path.release.r, path.bounce.r, u);
+    } else {
+      var v = (t - path.bounceT) / (1 - path.bounceT);
+      x = lerp(path.bounce.x, path.contact.x, v);
+      var rise = d.type === 'bouncer' ? 0.1 : d.length === 'short' ? 0.07 : 0.028;
+      y = lerp(path.bounce.y, path.contact.y, v) - Math.sin(v * Math.PI) * L.H * rise * 0.45;
+      r = lerp(path.bounce.r, path.contact.r, v);
+    }
+    // Lateral movement: spin turns, fast ball swings a touch.
+    if (d.type === 'spin') x += Math.sin(t * Math.PI) * L.pitchHalfFar * 0.55 * (d.line >= 0 ? -1 : 1) * t;
+    else if (d.type === 'fast') x += Math.sin(t * Math.PI) * L.pitchHalfFar * 0.16;
+    return { x: x, y: y, r: r };
+  }
+
+  function outcomeBallPos(L, scene, path, t, keeper) {
+    var out = scene.outcome || {};
+    var from = path.contact;
+    var dir = scene.shotDirection;
+    var to, arc = 0.04, grow = 0;
+    if (out.wicket && out.dismissal === 'bowled') {
+      to = { x: L.cx - L.pitchHalfFar * 0.18, y: L.farY - L.batH * 0.16, r: from.r };
+      arc = 0.005;
+    } else if (out.wicket && out.dismissal === 'caught') {
+      to = { x: L.cx - L.W * 0.21, y: L.farY - L.batH * 0.55, r: from.r * 0.9 };
+      arc = 0.16;
+    } else if (out.extra === 'wide' || !dir) {
+      to = { x: keeper.gloveX, y: keeper.gloveY, r: from.r };
+      arc = 0.01;
+    } else if (out.runs === 6) {
+      if (dir === 'off') to = { x: L.W * 0.03, y: L.horizon + L.H * 0.05, r: from.r * 0.55 };
+      else if (dir === 'leg') to = { x: L.W * 0.97, y: L.horizon + L.H * 0.05, r: from.r * 0.55 };
+      else { to = { x: L.cx + L.W * 0.06, y: L.groundBottom + L.H * 0.04, r: from.r * 2.6 }; grow = 1; }
+      arc = dir === 'straight' ? 0.1 : 0.2;
+    } else if (out.runs === 4) {
+      if (dir === 'off') to = { x: L.W * 0.015, y: lerp(L.farY, L.nearY, 0.42), r: from.r * 1.15 };
+      else if (dir === 'leg') to = { x: L.W * 0.985, y: lerp(L.farY, L.nearY, 0.42), r: from.r * 1.15 };
+      else { to = { x: L.cx - L.W * 0.1, y: L.groundBottom, r: from.r * 2.1 }; grow = 1; }
+      arc = 0.02;
+    } else if (out.runs > 0) {
+      var side = dir === 'leg' ? 1 : dir === 'off' ? -1 : 0.25;
+      to = { x: L.cx + side * L.W * 0.3, y: lerp(L.farY, L.nearY, 0.3), r: from.r * 1.05 };
+      arc = 0.03;
+    } else {
+      // Dot / defend: drops dead near the pitch.
+      to = { x: from.x + (dir === 'leg' ? 1 : -1) * L.W * 0.035, y: L.farY + L.batH * 0.06, r: from.r };
+      arc = 0.012;
+    }
+    var e = easeOut(clamp(t, 0, 1));
+    return {
+      x: lerp(from.x, to.x, e),
+      y: lerp(from.y, to.y, e) - Math.sin(e * Math.PI) * L.H * arc,
+      r: lerp(from.r, to.r, e)
+    };
+  }
+
+  GCC.render = {
+    layout: layout,
+    draw: function (c, W, H, scene, now) {
+      var L = layout(W, H, scene);
+      var battingTeam = scene.battingTeam || GCC.TEAMS[0];
+      var bowlingTeam = scene.bowlingTeam || GCC.TEAMS[1];
+      var elapsed = now - (scene.phaseStart || now);
+      var excitement = scene.excitement || 0;
+
+      drawStadium(c, L, now, excitement);
+      drawOutfield(c, L);
+      drawPitch(c, L);
+
+      // Far stumps + keeper + slip (behind batsman)
+      var keeperX = L.cx + L.pitchHalfFar * 1.8;
+      var keeperY = L.farY - L.batH * 0.3;
+      var keeperPose = { rise: 0 };
+      if (scene.phase === 'outcome' && scene.outcome &&
+          (scene.outcome.extra === 'wide' || !scene.shotDirection)) {
+        keeperPose.rise = easeOut(clamp(elapsed / 500, 0, 1));
+      }
+      var keeper = drawKeeper(c, keeperX, keeperY, L.batH * 0.92, bowlingTeam, keeperPose);
+      drawFielder(c, L.cx - L.pitchHalfFar * 2.6, keeperY + L.batH * 0.16, L.batH * 0.9, bowlingTeam, now, 3, scene.celebrate);
+      var stumpsBroken = scene.phase === 'outcome' && scene.outcome &&
+        scene.outcome.wicket && scene.outcome.dismissal === 'bowled' && elapsed > 130;
+      drawStumps(c, L.cx - L.pitchHalfFar * 0.18, L.farY + L.batH * 0.02, L.batH * 0.3, stumpsBroken);
+      if (stumpsBroken) {
+        // Bails flying
+        var bt = clamp((elapsed - 130) / 650, 0, 1);
+        [-1, 1].forEach(function (s) {
+          var bx = L.cx - L.pitchHalfFar * 0.18 + s * (L.batH * 0.05 + bt * L.batH * 0.22);
+          var by = L.farY - L.batH * 0.3 - Math.sin(bt * Math.PI) * L.batH * 0.22 + bt * L.batH * 0.18;
+          c.save(); c.translate(bx, by); c.rotate(bt * 9 * s);
+          roundRectPath(c, -L.batH * 0.035, -2, L.batH * 0.07, 4, 2);
+          c.fillStyle = '#f4e3b2'; c.fill();
+          c.restore();
+        });
+      }
+
+      // Outfielders
+      drawFielder(c, L.W * 0.13, lerp(L.farY, L.nearY, 0.34), L.batH * 1.02, bowlingTeam, now, 1, scene.celebrate);
+      drawFielder(c, L.W * 0.87, lerp(L.farY, L.nearY, 0.3), L.batH * 0.98, bowlingTeam, now, 2, scene.celebrate);
+      drawFielder(c, L.W * 0.24, lerp(L.farY, L.nearY, 0.62), L.batH * 1.18, bowlingTeam, now, 4, scene.celebrate);
+
+      // Batsman pose by phase
+      var batPose = { crouch: 0.55, tap: now * 0.006, backlift: 0, swing: 0, swingDir: scene.shotDirection };
+      if (scene.phase === 'runup') {
+        batPose.backlift = easeInOut(clamp(elapsed / (scene.runupMs || 900), 0, 1)) * 0.55;
+      } else if (scene.phase === 'delivery') {
+        var dt = clamp(elapsed / (scene.deliveryMs || 1100), 0, 1);
+        batPose.backlift = 0.55 + dt * 0.45;
+        if (scene.swingStartedAt) {
+          batPose.swing = clamp((now - scene.swingStartedAt) / 300, 0, 1);
+        }
+      } else if (scene.phase === 'outcome') {
+        batPose.swing = clamp(elapsed / 300 + 0.55, 0, 1);
+        if (!scene.shotDirection) batPose.swing = 0;
+        batPose.crouch = 0.35;
+      }
+      var batX = L.cx + L.pitchHalfFar * 0.52;
+      drawBatsman(c, batX, L.farY, L.batH, battingTeam, batPose);
+
+      // Near stumps (bowler's end), beside the bowler
+      drawStumps(c, L.cx - L.pitchHalfNear * 0.52, L.nearY + L.bowlH * 0.03, L.bowlH * 0.3, false);
+
+      // Bowler pose by phase
+      var bowlPose = { runPhase: 0, armAngle: Math.PI * 0.94, lean: 0, crouch: 0.12 };
+      var bowlerX = L.cx + L.pitchHalfNear * 0.34;
+      var bowlerY = L.nearY;
+      if (scene.phase === 'idle') {
+        bowlPose.runPhase = Math.sin(now * 0.0022) * 0.25;
+        bowlPose.armAngle = Math.PI * 0.94 + Math.sin(now * 0.0035) * 0.12; // bouncing the ball, waiting
+        bowlPose.crouch = 0.12 + Math.sin(now * 0.0035) * 0.04;
+      } else if (scene.phase === 'runup') {
+        var rt = clamp(elapsed / (scene.runupMs || 900), 0, 1);
+        bowlPose.runPhase = rt * Math.PI * 7;
+        // Arm winds back then whips over at the end of the run-up.
+        bowlPose.armAngle = rt < 0.78
+          ? lerp(Math.PI * 0.94, Math.PI * 1.45, easeInOut(rt / 0.78))
+          : lerp(Math.PI * 1.45, Math.PI * 2.0, easeInOut((rt - 0.78) / 0.22));
+        bowlPose.lean = rt * 0.7;
+        bowlerY = lerp(L.nearY + L.H * 0.045, L.nearY, easeOut(rt));
+        bowlerX = lerp(L.cx + L.pitchHalfNear * 0.55, L.cx + L.pitchHalfNear * 0.3, rt);
+      } else if (scene.phase === 'delivery' || scene.phase === 'outcome') {
+        var ft = clamp(elapsed / 650, 0, 1);
+        bowlPose.armAngle = lerp(Math.PI * 2.0, Math.PI * 2.75, easeOut(ft)); // follow-through across body
+        bowlPose.lean = lerp(0.7, 1.15, easeOut(ft));
+        bowlPose.crouch = lerp(0.1, 0.42, easeOut(ft));
+        bowlPose.runPhase = Math.PI * 7 + ft * 2.2;
+        bowlerY = L.nearY - ft * L.H * 0.012;
+      }
+      var bowler = drawBowler(c, bowlerX, bowlerY, L.bowlH, bowlingTeam, bowlPose);
+
+      /* ---- Ball ---- */
+      var path = ballPath(L, scene, { x: bowler.handX, y: bowler.handY });
+      var ball = null;
+      if (scene.phase === 'idle' || scene.phase === 'runup') {
+        ball = { x: bowler.handX, y: bowler.handY, r: L.bowlH * 0.042 };
+        scene._trail = [];
+      } else if (scene.phase === 'delivery') {
+        var t = clamp(elapsed / (scene.deliveryMs || 1100), 0, 1);
+        ball = deliveryBallPos(L, scene, path, t);
+        // Pitch mark once it bounces
+        if (t >= path.bounceT) {
+          c.save(); c.globalAlpha = 0.35;
+          ellipse(c, path.bounce.x, path.bounce.y, L.batH * 0.05, L.batH * 0.016, '#8a6a30');
+          c.restore();
+        }
+        // Timing ring: closes onto the contact point exactly when the ball arrives.
+        if (scene.showTimingRing) {
+          var ringR = lerp(L.batH * 0.34, path.contact.r * 1.7, easeInOut(t));
+          c.beginPath();
+          c.arc(path.contact.x, path.contact.y, ringR, 0, Math.PI * 2);
+          c.lineWidth = 3;
+          c.strokeStyle = t > 0.82 ? 'rgba(255,183,3,0.95)' : 'rgba(255,255,255,0.55)';
+          c.stroke();
+        }
+      } else if (scene.phase === 'outcome') {
+        var ot = clamp(elapsed / (scene.outcomeMs || 1150), 0, 1);
+        ball = outcomeBallPos(L, scene, path, ot, keeper);
+      }
+
+      if (ball) {
+        // Motion trail
+        scene._trail = scene._trail || [];
+        if (scene.phase === 'delivery' || scene.phase === 'outcome') {
+          scene._trail.push({ x: ball.x, y: ball.y, r: ball.r });
+          if (scene._trail.length > 14) scene._trail.shift();
+          scene._trail.forEach(function (p, i) {
+            c.save();
+            c.globalAlpha = (i / scene._trail.length) * 0.22;
+            circle(c, p.x, p.y, p.r * (0.45 + 0.5 * i / scene._trail.length), '#e74c3c');
+            c.restore();
+          });
+        }
+        drawBall(c, ball.x, ball.y, ball.r, now * 0.02);
+      }
+
+      // Gentle vignette for a broadcast feel
+      var vig = c.createRadialGradient(L.cx, H * 0.45, Math.min(W, H) * 0.42, L.cx, H * 0.5, Math.max(W, H) * 0.78);
+      vig.addColorStop(0, 'rgba(0,0,0,0)');
+      vig.addColorStop(1, 'rgba(0,0,0,0.32)');
+      c.fillStyle = vig;
+      c.fillRect(0, 0, W, H);
+    }
+  };
+})(window);
