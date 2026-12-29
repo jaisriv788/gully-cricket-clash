@@ -45,20 +45,30 @@
     btnConfirmYes: $('btn-confirm-yes'), btnConfirmNo: $('btn-confirm-no'),
     controlsBowling: $('controls-bowling'), controlsBatting: $('controls-batting'),
     controlsWaiting: $('controls-waiting'), waitingText: $('waiting-text'),
+    controlsInteractive: $('controls-interactive'),
+    interactivePrompt: $('interactive-prompt'), interactiveHint: $('interactive-hint'),
+    interactiveTimerFill: $('interactive-timer-fill'),
+    interactiveRunGroup: $('interactive-run-group'), interactiveFieldGroup: $('interactive-field-group'),
+    interactiveRunLabel: $('interactive-run-label'), interactiveFieldLabel: $('interactive-field-label'),
+    btnRun: $('btn-run'), btnStay: $('btn-stay'), btnThrow: $('btn-throw'), btnDive: $('btn-dive'),
+    fielderMarker: $('fielder-marker'), swipeTrail: $('swipe-trail'),
+    btnSkipReplay: $('btn-skip-replay'), btnWagon: $('btn-wagon'),
+    panelWagon: $('panel-wagon'), btnWagonClose: $('btn-wagon-close'),
+    wagonCanvas: $('wagon-canvas'), pitchCanvas: $('pitch-canvas'), wagonLegend: $('wagon-legend'),
+    breakWagonCanvas: $('break-wagon-canvas'), resultWagonCanvas: $('result-wagon-canvas'),
+    pitchMap: $('pitch-map'), hudSpeed: $('hud-speed'), hudRrr: $('hud-rrr'),
     battingPrompt: $('batting-prompt'), btnBowl: $('btn-bowl'),
     btnCamera: $('btn-camera'), timingFeedback: $('timing-feedback'),
     releaseMeter: $('release-meter'), meterNeedle: $('meter-needle'),
-    btnLoft: $('btn-loft'), btnSlower: $('btn-slower'),
+    btnSlower: $('btn-slower'),
     btnGuideMenu: $('btn-guide-menu'),
-    btnMoveLeft: $('btn-move-left'), btnMoveRight: $('btn-move-right'),
     btnFootFront: $('btn-foot-front'), btnFootBack: $('btn-foot-back'),
-    btnDefend: $('btn-defend'), btnLeaveShot: $('btn-leave'),
     creaseDot: $('crease-dot'),
     aimPad: $('aim-pad'), aimMarker: $('aim-marker'), aimReadout: $('aim-readout'),
     fieldMap: $('field-map'), fieldMapLabel: $('field-map-label'), bowlField: $('bowl-field')
   };
   var PANELS = [els.menu, els.setup, els.lobby, els.pass, els.breakPanel, els.result];
-  var CONTROL_BARS = [els.controlsBowling, els.controlsBatting, els.controlsWaiting];
+  var CONTROL_BARS = [els.controlsBowling, els.controlsBatting, els.controlsWaiting, els.controlsInteractive];
 
   /* ---------------- App state ---------------- */
   var setup = {
@@ -83,7 +93,10 @@
     shotLoft: false, menuMode: true, scoreText: 'GULLY CLASH', scoreSub: '',
     outcomeSeq: 0, showLandingMarker: false, prevWicket: false, matchKey: '',
     creaseX: 0, aim: null, showAimMarker: false, fieldPreset: 'balanced',
-    shotId: null, shotFoot: null, shotDir: null, swingContactAt: 0
+    shotId: null, shotFoot: null, shotDir: null, swingContactAt: 0,
+    interactive: false, replay: false, runAttempt: false,
+    fielding: { active: false, dx: 0, dz: 0, dive: false, quality: 0 },
+    lastSpeedKmh: null
   };
 
   var turn = {
@@ -96,6 +109,104 @@
     awaitingShot: false, shotTaken: false, resolved: true,
     contactTime: 0, ballSeq: 0, aiShot: null
   };
+  var inter = null;        // interactive running/fielding window state
+  var replayState = null;  // { proceed: fn } while a replay is playing
+  var INTERACTIVE_MS = 3200;
+  var REPLAY_MS = 2400;
+
+  function haptic(pattern) {
+    try { if (navigator.vibrate) navigator.vibrate(pattern); } catch (e) {}
+  }
+  function clamp01(v) { return Math.max(0, Math.min(1, typeof v === 'number' && isFinite(v) ? v : 0)); }
+
+  /* ---- v4 contract fallbacks (state.js owns the real implementations;
+     these keep the controller working if a function is missing) ---- */
+  function gestureShot(input) {
+    if (typeof GCC.gestureShot === 'function') return GCC.gestureShot(input);
+    var dx = input.dx || 0, dy = input.dy || 0, dur = Math.max(1, input.durationMs || 1);
+    var dist = Math.hypot(dx, dy);
+    if (dist < 14) {
+      return dur >= 320
+        ? { dir: 'defend', power: 0.15, loft: false, defend: true, leave: false }
+        : { dir: 'leave', power: 0, loft: false, defend: false, leave: true };
+    }
+    if (dy > 16 && dy > Math.abs(dx) * 1.25 && dist < 72) {
+      return { dir: 'defend', power: 0.2, loft: false, defend: true, leave: false };
+    }
+    var ang = Math.atan2(-dy, dx) * 180 / Math.PI;
+    var dirs = ['E', 'NE', 'N', 'NW', 'W', 'SW', 'S', 'SE'];
+    var dir = dirs[Math.round(((ang % 360) + 360) % 360 / 45) % 8];
+    var vel = dist / dur; // px per ms
+    var power = clamp01((dist - 18) / 175 * 0.55 + vel / 2.4 * 0.5);
+    return { dir: dir, power: power, loft: power > 0.8 && dist > 110, defend: false, leave: false };
+  }
+  function interactiveInfo(outcome) {
+    if (typeof GCC.interactiveInfo === 'function') {
+      try { return GCC.interactiveInfo(outcome) || {}; } catch (e) {}
+    }
+    var playable = outcome && !outcome.wicket && !outcome.extra &&
+      outcome.runs >= 0 && outcome.runs <= 3 && outcome.shotId &&
+      outcome.shotId !== 'leave' && outcome.quality > 0.3;
+    if (!playable) return { canRun: false, canField: false, safeRuns: outcome ? outcome.runs : 0, maxRuns: outcome ? outcome.runs : 0 };
+    return { canRun: true, canField: true, safeRuns: outcome.runs, maxRuns: Math.min(3, outcome.runs + 1) };
+  }
+  function resolveInteractive(outcome, input) {
+    if (typeof GCC.resolveInteractive === 'function') {
+      try { return GCC.resolveInteractive(outcome, input); } catch (e) {}
+    }
+    var info = interactiveInfo(outcome);
+    var out = {};
+    for (var k in outcome) out[k] = outcome[k];
+    var safe = typeof info.safeRuns === 'number' ? info.safeRuns : outcome.runs;
+    var max = typeof info.maxRuns === 'number' ? info.maxRuns : safe;
+    if (!input.attemptRun || max <= safe) {
+      out.runs = safe;
+      if (input.attemptRun) out.commentary = 'They scamper through — ' + safe + (safe === 1 ? ' run.' : ' runs.');
+      return out;
+    }
+    var danger = clamp01(input.fieldingQuality) * 0.55 + clamp01(input.throwQuality) * 0.35;
+    if (Math.random() < 0.72 - danger * 0.75) {
+      out.runs = max;
+      out.commentary = 'Brilliant running! They push it to ' + max + (max === 1 ? ' run!' : ' runs!');
+    } else {
+      out.runs = safe;
+      out.wicket = true; out.dismissal = 'runout'; out.banner = 'WICKET!';
+      out.commentary = 'Direct hit — RUN OUT! The extra run was never there!';
+    }
+    return out;
+  }
+  function aiRunDecision(outcome) {
+    if (typeof GCC.aiRunDecision === 'function') {
+      try { return !!GCC.aiRunDecision(match, outcome); } catch (e) {}
+    }
+    var info = interactiveInfo(outcome);
+    if (!info.canRun || info.maxRuns <= info.safeRuns) return false;
+    var need = match && match.innings === 2 && match.target != null ? GCC.runsNeeded(match) : 99;
+    return Math.random() < (need <= 6 ? 0.75 : 0.45);
+  }
+  function aiFieldingQuality() {
+    if (typeof GCC.aiFieldingQuality === 'function') {
+      try { return clamp01(GCC.aiFieldingQuality(match)); } catch (e) {}
+    }
+    var base = match && match.difficulty === 'hard' ? 0.72 : match && match.difficulty === 'easy' ? 0.38 : 0.55;
+    return clamp01(base + (Math.random() - 0.5) * 0.25);
+  }
+  function estimateSpeedKmh(delivery) {
+    if (!delivery) return null;
+    var base = delivery.type === 'spin' ? 82 : delivery.type === 'bouncer' ? 138
+      : delivery.type === 'yorker' ? 141 : 136;
+    if (delivery.slower) base -= 34;
+    var rel = typeof delivery.release === 'number' ? delivery.release : 0.72;
+    return Math.round(base + (rel - 0.72) * 18 + (Math.random() - 0.5) * 4);
+  }
+  function normalizeMatchData() {
+    if (!match) return;
+    if (!Array.isArray(match.wagon) || match.wagon.length !== 2 ||
+        !Array.isArray(match.wagon[0]) || !Array.isArray(match.wagon[1])) {
+      match.wagon = [[], []];
+    }
+    if (!Array.isArray(match.pitchMap)) match.pitchMap = [];
+  }
   var keysDown = {};
   var timers = [];
   function setTimer(fn, ms) {
@@ -218,7 +329,10 @@
     if (shotsBody && !shotsBody.children.length) {
       GCC.SHOT_COMBOS.forEach(function (c) {
         var tr = document.createElement('tr');
-        [c.name, c.keys, c.touch, c.best].forEach(function (text, i) {
+        var touch = c.touch
+          .replace(/FRONT\s*\+\s*(swipe\s*)?/, 'FRONT chip + swipe ')
+          .replace(/BACK\s*\+\s*(swipe\s*)?/, 'BACK chip + swipe ');
+        [c.name, c.keys, touch, c.best].forEach(function (text, i) {
           var td = document.createElement('td');
           if (i === 1 || i === 2) td.className = 'keys';
           td.textContent = text;
@@ -227,10 +341,12 @@
         shotsBody.appendChild(tr);
       });
       var extra = [
-        ['Defensive block', 'Hold E (+ arrow)', 'Hold DEFEND', 'Good length / yorker you must survive'],
-        ['Leave', 'L', 'LEAVE', 'Wide balls outside off stump'],
-        ['Loft (modifier)', 'Hold Shift + shot', 'Hold LOFT + shot', 'Full balls / spin in the slot — six or out!'],
-        ['Move in crease', 'Hold A / D', 'Hold ◀ ▶', 'Across (A) to flick/sweep · back away (D) to cut/drive']
+        ['Defensive block', 'Hold E (+ arrow)', 'Press & hold / short swipe ↓', 'Good length / yorker you must survive'],
+        ['Leave', 'L', 'Tap', 'Wide balls outside off stump'],
+        ['Loft (modifier)', 'Hold Shift + shot', 'Fast, long swipe', 'Full balls / spin in the slot — six or out!'],
+        ['Move in crease', 'Hold A / D', 'Slow drag ◀ ▶ before release', 'Across to flick/sweep · back away to cut/drive'],
+        ['Run / stay', 'R / T', 'RUN/STAY chips or swipe ↑', 'Push for the extra run — or be run out!'],
+        ['Fielding', 'Arrows/WASD + Space throw · V dive', 'Drag to chase · tap THROW · DIVE chip', 'Cut off the run, hit the stumps']
       ];
       extra.forEach(function (row) {
         var tr = document.createElement('tr');
@@ -452,6 +568,17 @@
     }
     if (match.freeHit) sub += ' · FREE HIT';
     els.hudSub.textContent = sub;
+    if (els.hudSpeed) {
+      els.hudSpeed.textContent = scene.lastSpeedKmh ? '⚡ ' + scene.lastSpeedKmh + ' km/h' : '';
+    }
+    if (els.hudRrr) {
+      if (match.innings === 2 && match.target != null && GCC.ballsLeft(match) > 0) {
+        els.hudRrr.textContent = 'RRR ' + (GCC.runsNeeded(match) / (GCC.ballsLeft(match) / 6)).toFixed(2);
+      } else if (match.balls > 0) {
+        els.hudRrr.textContent = 'CRR ' + (match.runs / (match.balls / 6)).toFixed(2);
+      } else els.hudRrr.textContent = '';
+    }
+    if (els.btnWagon) els.btnWagon.classList.remove('hidden');
     scene.scoreText = batTeam.code + ' ' + match.runs + '/' + match.wickets;
     scene.scoreSub = match.innings === 2 && match.target != null
       ? 'Need ' + GCC.runsNeeded(match) + ' off ' + GCC.ballsLeft(match)
@@ -469,8 +596,103 @@
 
   function saveMatch() { if (match) { match.creaseX = turn.creaseX; GCC.storage.save(match); } }
 
+  /* ---------------- Wagon wheel & pitch map ---------------- */
+  function drawWagon(canvasEl) {
+    if (!canvasEl || !canvasEl.getContext) return;
+    var g = canvasEl.getContext('2d');
+    if (!g || !g.clearRect) return;
+    var W = canvasEl.width, H = canvasEl.height, cx = W / 2, cy = H / 2, R = Math.min(W, H) / 2 - 8;
+    g.clearRect(0, 0, W, H);
+    g.fillStyle = '#2f8a3e';
+    g.beginPath(); g.ellipse(cx, cy, R, R, 0, 0, Math.PI * 2); g.fill();
+    g.strokeStyle = 'rgba(255,255,255,0.85)'; g.lineWidth = 2;
+    g.beginPath(); g.ellipse(cx, cy, R - 3, R - 3, 0, 0, Math.PI * 2); g.stroke();
+    g.strokeStyle = 'rgba(255,255,255,0.25)'; g.lineWidth = 1;
+    [0.38, 0.68].forEach(function (f) {
+      g.beginPath(); g.ellipse(cx, cy, R * f, R * f, 0, 0, Math.PI * 2); g.stroke();
+    });
+    // Pitch (striker at bottom centre of the strip).
+    g.fillStyle = '#e8cd92';
+    g.fillRect(cx - 5, cy - R * 0.34, 10, R * 0.68);
+    var sx = cx, sy = cy + R * 0.3;
+    normalizeMatchData();
+    var colors = ['#ffb703', '#7ec8e3'];
+    var counts = [0, 0];
+    if (match) {
+      match.wagon.forEach(function (entries, idx) {
+        entries.forEach(function (e) {
+          if (!e || typeof e.sector !== 'number') return;
+          counts[idx] += 1;
+          var rad = e.sector * Math.PI / 180;
+          var len = e.runs >= 6 ? R * 1.02 : e.runs >= 4 ? R * 0.94
+            : e.runs >= 2 ? R * 0.68 : e.runs >= 1 ? R * 0.5 : R * 0.3;
+          var ex = sx + Math.sin(rad) * len;
+          var ey = sy - Math.cos(rad) * len;
+          g.strokeStyle = e.wicket ? '#ef476f' : colors[idx];
+          g.lineWidth = e.runs >= 4 ? 3.5 : 2.2;
+          g.beginPath(); g.moveTo(sx, sy); g.lineTo(ex, ey); g.stroke();
+          g.fillStyle = e.wicket ? '#ef476f' : colors[idx];
+          g.beginPath(); g.arc(ex, ey, e.wicket ? 4.5 : 3.5, 0, Math.PI * 2); g.fill();
+        });
+      });
+    }
+    g.fillStyle = '#ffffff';
+    g.beginPath(); g.arc(sx, sy, 4, 0, Math.PI * 2); g.fill();
+    if (els.wagonLegend && canvasEl === els.wagonCanvas) {
+      els.wagonLegend.textContent = match
+        ? '🟡 ' + match.teamCodes[0] + ' (' + counts[0] + ' shots) · 🔵 ' +
+          match.teamCodes[1] + ' (' + counts[1] + ' shots) · 🔴 wicket'
+        : 'Where the runs went';
+    }
+  }
+  function drawPitchMap(canvasEl) {
+    if (!canvasEl || !canvasEl.getContext) return;
+    var g = canvasEl.getContext('2d');
+    if (!g || !g.clearRect) return;
+    var W = canvasEl.width, H = canvasEl.height;
+    g.clearRect(0, 0, W, H);
+    g.fillStyle = '#d9ba7c'; g.fillRect(0, 0, W, H);
+    g.fillStyle = 'rgba(47,138,62,0.55)';
+    g.fillRect(0, 0, W * 0.14, H); g.fillRect(W * 0.86, 0, W * 0.14, H);
+    g.strokeStyle = 'rgba(255,255,255,0.9)'; g.lineWidth = 2;
+    [0.1, 0.9].forEach(function (f) {
+      g.beginPath(); g.moveTo(W * 0.14, H * f); g.lineTo(W * 0.86, H * f); g.stroke();
+    });
+    g.fillStyle = '#f2c14e';
+    g.fillRect(W / 2 - 9, H * 0.93, 18, 5);
+    normalizeMatchData();
+    var typeColors = { fast: '#ef476f', yorker: '#ffb703', bouncer: '#fb8500', spin: '#7ec8e3' };
+    if (match) {
+      match.pitchMap.forEach(function (d) {
+        if (!d || typeof d.aimX !== 'number') return;
+        var px = W / 2 + (d.aimX / 0.95) * (W / 2 - 6);
+        var py = H * 0.92 - clamp01(d.aimY) * H * 0.82;
+        g.fillStyle = typeColors[d.type] || '#ffffff';
+        g.beginPath(); g.arc(px, py, 4, 0, Math.PI * 2); g.fill();
+        g.strokeStyle = 'rgba(0,0,0,0.55)'; g.lineWidth = 1; g.stroke();
+      });
+    }
+  }
+  function refreshWagonViews() {
+    drawWagon(els.wagonCanvas);
+    drawPitchMap(els.pitchCanvas);
+    drawPitchMap(els.pitchMap);
+  }
+  if (els.btnWagon) els.btnWagon.addEventListener('click', function () {
+    GCC.audio.unlock(); GCC.audio.click();
+    refreshWagonViews();
+    els.panelWagon.classList.remove('hidden');
+  });
+  if (els.btnWagonClose) els.btnWagonClose.addEventListener('click', function () {
+    GCC.audio.click();
+    els.panelWagon.classList.add('hidden');
+  });
+
   function beginMatch() {
     clearTimers();
+    normalizeMatchData();
+    cancelReplay();
+    clearInteractive();
     intentionalLeave = false;
     reconnectAttempts = 0;
     els.btnLeave.classList.remove('hidden');
@@ -503,6 +725,10 @@
     scene.showLandingMarker = false;
     scene.showAimMarker = false;
     scene.shotId = null; scene.shotFoot = null; scene.shotDir = null;
+    scene.interactive = false; scene.replay = false; scene.runAttempt = false;
+    scene.fielding = { active: false, dx: 0, dz: 0, dive: false, quality: 0 };
+    cancelReplay();
+    clearInteractive();
     turn.creaseX = 0; turn.remoteCreaseX = 0; turn.moveDir = 0;
     scene.creaseX = 0;
     if (match.fieldByTeam) match.fieldPreset = match.fieldByTeam[GCC.bowlingIndex(match)];
@@ -533,14 +759,14 @@
         scene.fieldPreset = aiField;
         saveMatch();
         showBattingControls('Computer is bowling (' + GCC.fieldPresetById(aiField).name +
-          ' field) — move in the crease with A/D!');
+          ' field) — drag ◀ ▶ to move in the crease, then swipe to hit!');
         setTimer(function () { startDelivery(GCC.aiDelivery(match)); }, 900);
       }
     } else { // online
       if (iAmBowling()) {
         showBowlingControls();
       } else {
-        showBattingControls('Opponent is setting the field and placing the ball — move in the crease with A/D!');
+        showBattingControls('Opponent is setting the field and placing the ball — drag ◀ ▶ to move in the crease, then swipe to hit!');
       }
     }
   }
@@ -666,6 +892,7 @@
     setFieldUI(currentFieldPreset(), false);
     updateAimUI();
     updateDeliveryPreview();
+    drawPitchMap(els.pitchMap);
     setCommentary(match && match.freeHit
       ? 'Free hit! The batsman can swing freely.'
       : playerLabel(GCC.bowlingIndex(match)) + ' to bowl — place the ball, set your field.');
@@ -680,8 +907,6 @@
       var pct = (turn.creaseX - GCC.CREASE_MIN) / (GCC.CREASE_MAX - GCC.CREASE_MIN) * 100;
       els.creaseDot.style.left = pct + '%';
     }
-    if (els.btnMoveLeft) els.btnMoveLeft.classList.toggle('active', turn.moveDir < 0);
-    if (els.btnMoveRight) els.btnMoveRight.classList.toggle('active', turn.moveDir > 0);
     var footNow = (typeof keysDown !== 'undefined' && keysDown.w) ? 'front'
       : (typeof keysDown !== 'undefined' && keysDown.s) ? 'back' : turn.footwork;
     if (els.btnFootFront) {
@@ -691,10 +916,6 @@
     if (els.btnFootBack) {
       els.btnFootBack.classList.toggle('active', footNow === 'back');
       els.btnFootBack.setAttribute('aria-pressed', String(footNow === 'back'));
-    }
-    if (els.btnDefend) {
-      els.btnDefend.classList.toggle('active', !!turn.defendHeld);
-      els.btnDefend.setAttribute('aria-pressed', String(!!turn.defendHeld));
     }
   }
 
@@ -761,7 +982,6 @@
     var t = clamp01((now - turn.meterStart) / turn.meterDuration);
     return t;
   }
-  function clamp01(v) { return Math.max(0, Math.min(1, v)); }
   function startReleaseMeter(delivery) {
     turn.meterActive = true;
     turn.pendingDelivery = delivery;
@@ -835,6 +1055,8 @@
   function startDelivery(delivery, opts) {
     opts = opts || {};
     if (!match) return;
+    cancelReplay();
+    clearInteractive();
     clearTimers();
     turn.delivery = delivery;
     turn.resolved = false;
@@ -871,7 +1093,7 @@
     if (humanBatting()) {
       showBattingControls(match.freeHit
         ? 'FREE HIT — swing big, you can\'t get out!'
-        : 'Move with A/D · hold W/S for footwork · arrow = shot!');
+        : 'Swipe to hit! Tap = leave · hold = defend · FRONT/BACK chips = footwork');
     } else if (match.mode === 'computer') {
       showWaiting('You bowl — the computer is batting…');
     } else if (match.mode === 'online') {
@@ -937,26 +1159,32 @@
     if (keysDown.s) return 'back';
     return turn.footwork; // touch toggle, or null = auto
   }
-  function playShotCombo(dir, pressedAt) {
-    if (!match || match.phase !== 'playing') return;
-    if (scene.phase !== 'delivery' || !turn.awaitingShot || turn.shotTaken) return;
-    if (!humanBatting()) return;
+  function playShotCombo(dir, pressedAt, opts) {
+    opts = opts || {};
+    if (!match || match.phase !== 'playing') return false;
+    if (scene.phase !== 'delivery' || !turn.awaitingShot || turn.shotTaken) return false;
+    if (!humanBatting()) return false;
     var now = pressedAt || performance.now();
     var timing = now - turn.contactTime;
-    if (timing < -750) return; // far too early — treat as accidental
+    if (timing < -750 && dir !== 'leave') return false; // far too early — accidental
     turn.shotTaken = true;
-    var foot = currentFootwork() || 'auto';
+    var foot = opts.foot || currentFootwork() || 'auto';
+    var power = typeof opts.power === 'number' ? clamp01(opts.power)
+      : turn.loftHeld ? 0.9 : 0.68;
     var shot;
-    if (turn.defendHeld && dir !== 'leave') {
+    if ((turn.defendHeld || dir === 'defend') && dir !== 'leave') {
       shot = { shotId: 'defend', foot: foot === 'auto' ? 'front' : foot, dir: 'defend',
-        direction: 'defend', timing: Math.round(timing), loft: false, creaseX: turn.creaseX };
+        direction: 'defend', timing: Math.round(timing), loft: false,
+        power: Math.min(power, 0.3), creaseX: turn.creaseX };
     } else {
       var resolved = GCC.resolveShot(foot, dir, turn.delivery);
       shot = {
         shotId: resolved.id, foot: resolved.foot, dir: dir,
         direction: GCC.legacyDirection(resolved),
         timing: dir === 'leave' ? 0 : Math.round(timing),
-        loft: !!turn.loftHeld && resolved.id !== 'defend' && resolved.id !== 'leave',
+        loft: (typeof opts.loft === 'boolean' ? opts.loft : !!turn.loftHeld) &&
+          resolved.id !== 'defend' && resolved.id !== 'leave',
+        power: power,
         creaseX: turn.creaseX
       };
     }
@@ -971,10 +1199,11 @@
     if (match.mode === 'online' && match.role === 'guest') {
       GCC.net.send({ type: 'shot', ballSeq: turn.ballSeq, shot: shot });
       showWaiting('Waiting for the result…');
-      return;
+      return true;
     }
     var delay = Math.max(0, turn.contactTime - 30 - performance.now());
     setTimer(function () { resolveBall(shot); }, delay);
+    return true;
   }
   // Legacy wrapper (swipe / old callers): direction -> combo direction.
   function playShot(direction) {
@@ -982,49 +1211,8 @@
     playShotCombo(map[direction] || 'N');
   }
 
-  function setLoft(on) {
-    turn.loftHeld = !!on;
-    els.btnLoft.classList.toggle('active', turn.loftHeld);
-    els.btnLoft.setAttribute('aria-pressed', String(turn.loftHeld));
-  }
-  els.btnLoft.addEventListener('pointerdown', function (e) { e.preventDefault(); GCC.audio.unlock(); setLoft(true); });
-  ['pointerup', 'pointerleave', 'pointercancel'].forEach(function (ev) {
-    els.btnLoft.addEventListener(ev, function () { setLoft(false); });
-  });
-  function setDefend(on) {
-    turn.defendHeld = !!on;
-    updateCreaseUI();
-  }
-  if (els.btnDefend) {
-    els.btnDefend.addEventListener('pointerdown', function (e) {
-      e.preventDefault(); GCC.audio.unlock(); setDefend(true);
-      if (scene.phase === 'delivery' && turn.awaitingShot) playShotCombo('S');
-    });
-    ['pointerup', 'pointerleave', 'pointercancel'].forEach(function (ev) {
-      els.btnDefend.addEventListener(ev, function () { setDefend(false); });
-    });
-  }
-  if (els.btnLeaveShot) {
-    els.btnLeaveShot.addEventListener('pointerdown', function (e) {
-      e.preventDefault(); GCC.audio.unlock(); playShotCombo('leave');
-    });
-  }
-  // Crease movement buttons (hold).
-  function bindMoveButton(btn, dir) {
-    if (!btn) return;
-    btn.addEventListener('pointerdown', function (e) {
-      e.preventDefault(); GCC.audio.unlock();
-      turn.moveDir = dir; updateCreaseUI();
-    });
-    ['pointerup', 'pointerleave', 'pointercancel'].forEach(function (ev) {
-      btn.addEventListener(ev, function () {
-        if (turn.moveDir === dir) turn.moveDir = 0;
-        updateCreaseUI();
-      });
-    });
-  }
-  bindMoveButton(els.btnMoveLeft, -1);
-  bindMoveButton(els.btnMoveRight, 1);
+  function setLoft(on) { turn.loftHeld = !!on; } // PC Shift only; mobile lofts via fast long swipe
+  function setDefend(on) { turn.defendHeld = !!on; } // PC E only; mobile holds / short swipe down
   // Footwork toggles (touch): tap FRONT or BACK, tap again for auto.
   function bindFootButton(btn, foot) {
     if (!btn) return;
@@ -1036,49 +1224,228 @@
   }
   bindFootButton(els.btnFootFront, 'front');
   bindFootButton(els.btnFootBack, 'back');
-  // 8-way shot pad.
-  document.querySelectorAll('.pad-btn').forEach(function (btn) {
-    btn.addEventListener('pointerdown', function (e) {
-      e.preventDefault();
-      btn.classList.add('pressed');
-      setTimeout(function () { btn.classList.remove('pressed'); }, 160);
-      if (btn.dataset.dir === 'SPACE') playShotCombo('N');
-      else playShotCombo(btn.dataset.dir);
-    });
-  });
+  /* ================= v4 gesture engine (stage pointer events) =================
+     Batting (delivery phase): swipe anywhere = shot, fired at the ~28px
+     threshold crossing so timing is responsive; power is estimated from
+     swipe velocity + projected follow-through. Tap = leave, press-hold /
+     short downward swipe = defend.
+     Batting (before release): slow drag ◀ ▶ = crease movement.
+     Bowling: drag = exact aim, fast swipe up = bowl, tap during meter =
+     release. Interactive: swipe up = run, drag = field, tap = throw,
+     double-tap = dive. Replay: tap = skip. */
+  var SWIPE_THRESHOLD = 28;
+  var pointerState = null;
+  var trailPoints = [];
+  var trailFadeTimer = null;
+  var lastTapAt = 0;
 
-  // Swipe on the pitch = shot in that direction; tap = straight.
-  // While bowling, dragging on the pitch moves the aim marker.
-  var pointerStart = null;
+  function drawTrail() {
+    var c = els.swipeTrail;
+    if (!c || !c.getContext) return;
+    var dpr = Math.min(window.devicePixelRatio || 1, 2);
+    if (c.width !== Math.round(window.innerWidth * dpr)) {
+      c.width = Math.round(window.innerWidth * dpr);
+      c.height = Math.round(window.innerHeight * dpr);
+      c.style.width = window.innerWidth + 'px';
+      c.style.height = window.innerHeight + 'px';
+    }
+    var g = c.getContext('2d');
+    if (!g || !g.clearRect) return;
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.clearRect(0, 0, window.innerWidth, window.innerHeight);
+    if (trailPoints.length < 2) return;
+    g.lineCap = 'round'; g.lineJoin = 'round';
+    for (var i = 1; i < trailPoints.length; i++) {
+      var f = i / trailPoints.length;
+      g.strokeStyle = 'rgba(255,183,3,' + (0.25 + f * 0.7) + ')';
+      g.lineWidth = 2 + f * 7;
+      g.beginPath();
+      g.moveTo(trailPoints[i - 1].x, trailPoints[i - 1].y);
+      g.lineTo(trailPoints[i].x, trailPoints[i].y);
+      g.stroke();
+    }
+    // Direction arrowhead at the tip.
+    var a = trailPoints[trailPoints.length - 2], b = trailPoints[trailPoints.length - 1];
+    var ang = Math.atan2(b.y - a.y, b.x - a.x);
+    g.fillStyle = 'rgba(255,214,90,0.95)';
+    g.beginPath();
+    g.moveTo(b.x + Math.cos(ang) * 16, b.y + Math.sin(ang) * 16);
+    g.lineTo(b.x + Math.cos(ang + 2.5) * 13, b.y + Math.sin(ang + 2.5) * 13);
+    g.lineTo(b.x + Math.cos(ang - 2.5) * 13, b.y + Math.sin(ang - 2.5) * 13);
+    g.closePath(); g.fill();
+  }
+  function fadeTrail() {
+    clearTimeout(trailFadeTimer);
+    trailFadeTimer = setTimeout(function () { trailPoints = []; drawTrail(); }, 420);
+  }
+
+  function fireGestureShot(dx, dy, durationMs, pressedAt) {
+    var dist = Math.hypot(dx, dy);
+    var vel = dist / Math.max(16, durationMs); // px/ms
+    // Project follow-through: a fast swipe keeps travelling after the
+    // threshold, so scale the vector to the length it is heading for.
+    // Downward (defend) swipes are not projected — short means block.
+    var projected = dist;
+    if (!(dy > 0 && dy > Math.abs(dx))) {
+      projected = Math.min(230, dist + vel * 95);
+    }
+    var scale = dist > 0 ? projected / dist : 1;
+    var g = gestureShot({
+      dx: dx * scale, dy: dy * scale,
+      durationMs: Math.max(16, durationMs + (projected - dist) / Math.max(0.2, vel)),
+      foot: currentFootwork() || 'auto'
+    });
+    if (!g || !g.dir) return false;
+    var dir = g.defend ? 'defend' : g.leave ? 'leave' : g.dir;
+    var fired = playShotCombo(dir, pressedAt, {
+      power: typeof g.power === 'number' ? g.power : 0.6,
+      loft: !!g.loft,
+      foot: currentFootwork() || 'auto'
+    });
+    if (fired) haptic(dir === 'defend' || dir === 'leave' ? 12 : 22);
+    return fired;
+  }
+
+  function bowlingVisible() { return !els.controlsBowling.classList.contains('hidden'); }
+
   stage.addEventListener('pointerdown', function (e) {
     GCC.audio.unlock();
-    pointerStart = { x: e.clientX, y: e.clientY, t: performance.now(),
-      aimX: turn.aim.x, aimY: turn.aim.y };
-  });
-  stage.addEventListener('pointermove', function (e) {
-    if (!pointerStart || turn.meterActive) return;
-    if (!els.controlsBowling.classList.contains('hidden')) {
-      var dx = (e.clientX - pointerStart.x) / Math.max(160, window.innerWidth * 0.4);
-      var dy = (e.clientY - pointerStart.y) / Math.max(160, window.innerHeight * 0.4);
-      setAim(pointerStart.aimX + dx * 1.2, pointerStart.aimY - dy * 1.1);
+    var now = performance.now();
+    if (replayState) { skipReplay(); return; }
+    if (turn.meterActive && bowlingVisible()) {
+      // Tap stage during the meter = release lock (new touch only; the
+      // swipe-up touch that started the meter is already tracked).
+      if (!pointerState) { lockRelease(); return; }
     }
-  });
-  stage.addEventListener('pointerup', function (e) {
-    if (!pointerStart) return;
-    var dx = e.clientX - pointerStart.x;
-    var dy = e.clientY - pointerStart.y;
-    var dt = performance.now() - pointerStart.t;
-    pointerStart = null;
-    if (!humanBatting() || scene.phase !== 'delivery') return;
-    if (Math.max(Math.abs(dx), Math.abs(dy)) < 24) {
-      if (dt < 350) playShotCombo('N');
+    pointerState = {
+      id: e.pointerId, x: e.clientX, y: e.clientY, lastX: e.clientX, lastY: e.clientY,
+      t: now, fired: false, mode: null,
+      aimX: turn.aim.x, aimY: turn.aim.y, creaseX: turn.creaseX,
+      phaseAtStart: scene.phase, holdTimer: null
+    };
+    if (inter) {
+      pointerState.mode = 'interactive';
       return;
     }
-    var ang = Math.atan2(-dy, dx) * 180 / Math.PI; // 0 = right, 90 = up
-    var dirs = ['E', 'NE', 'N', 'NW', 'W', 'SW', 'S', 'SE'];
-    var idx = Math.round(((ang % 360) + 360) % 360 / 45) % 8;
-    playShotCombo(dirs[idx]);
+    if (bowlingVisible() && humanBowling() && !turn.meterActive) {
+      pointerState.mode = 'bowl-aim';
+      return;
+    }
+    if (humanBatting() && match && match.phase === 'playing') {
+      if (scene.phase === 'delivery' && turn.awaitingShot && !turn.shotTaken) {
+        pointerState.mode = 'bat-swipe';
+        trailPoints = [{ x: e.clientX, y: e.clientY }];
+        // Press-hold = defend, resolved on timeout so timing stays live.
+        pointerState.holdTimer = setTimeout(function () {
+          if (pointerState && pointerState.mode === 'bat-swipe' && !pointerState.fired) {
+            pointerState.fired = fireGestureShot(0, 4, 460, performance.now());
+            if (pointerState.fired) fadeTrail();
+          }
+        }, 430);
+      } else if (scene.phase === 'idle' || scene.phase === 'runup') {
+        pointerState.mode = 'crease-drag';
+      }
+    }
   });
+
+  stage.addEventListener('pointermove', function (e) {
+    if (!pointerState || (e.pointerId !== undefined && pointerState.id !== undefined && e.pointerId !== pointerState.id)) return;
+    var ps = pointerState;
+    var dx = e.clientX - ps.x, dy = e.clientY - ps.y;
+    var now = performance.now();
+    var dt = Math.max(1, now - ps.t);
+
+    if (ps.mode === 'interactive' && inter) {
+      // Drag moves the fielder; a fast swipe up calls the run.
+      if (inter.fieldHuman && !inter.throwLocked) {
+        moveFielder(e.clientX - ps.lastX, e.clientY - ps.lastY);
+      }
+      if (inter.batHuman && inter.info.canRun && inter.attemptRun === null &&
+          dy < -56 && dt < 380 && Math.abs(dy) > Math.abs(dx) * 1.2) {
+        chooseRun(true);
+        ps.fired = true;
+      }
+      ps.lastX = e.clientX; ps.lastY = e.clientY;
+      return;
+    }
+    if (ps.mode === 'bowl-aim') {
+      if (turn.meterActive) return;
+      // Fast long swipe up = bowl (aim restored — it wasn't an aim drag).
+      if (!ps.fired && dy < -72 && dt < 420 && Math.abs(dy) > Math.abs(dx) * 1.25) {
+        ps.fired = true;
+        setAim(ps.aimX, ps.aimY);
+        els.btnBowl.click();
+        return;
+      }
+      var ndx = dx / Math.max(200, window.innerWidth * 0.5);
+      var ndy = dy / Math.max(200, window.innerHeight * 0.5);
+      setAim(ps.aimX + ndx * 1.5, ps.aimY - ndy * 1.35);
+      return;
+    }
+    if (ps.mode === 'crease-drag') {
+      // Slow drag before release moves the batsman in the crease. If the
+      // ball is released mid-drag this touch stays a crease drag — the
+      // shot needs a fresh swipe, so the two never conflict.
+      turn.creaseX = GCC.clamp(ps.creaseX + dx / 150, GCC.CREASE_MIN, GCC.CREASE_MAX);
+      scene.creaseX = turn.creaseX;
+      updateCreaseUI();
+      if (match && match.mode === 'online' && now - turn.lastCreaseSync > 140) {
+        turn.lastCreaseSync = now;
+        GCC.net.send({ type: 'crease', creaseX: Math.round(turn.creaseX * 100) / 100 });
+      }
+      return;
+    }
+    if (ps.mode === 'bat-swipe') {
+      trailPoints.push({ x: e.clientX, y: e.clientY });
+      if (trailPoints.length > 40) trailPoints.shift();
+      drawTrail();
+      if (!ps.fired && Math.hypot(dx, dy) >= SWIPE_THRESHOLD) {
+        clearTimeout(ps.holdTimer);
+        // Fire at threshold crossing — don't wait for pointerup.
+        ps.fired = fireGestureShot(dx, dy, dt, now);
+        if (ps.fired) fadeTrail();
+        else ps.t = now, ps.x = e.clientX, ps.y = e.clientY; // too early: re-arm
+      }
+    }
+  });
+
+  function endPointer(e, cancelled) {
+    if (!pointerState) return;
+    var ps = pointerState;
+    pointerState = null;
+    clearTimeout(ps.holdTimer);
+    if (cancelled) { fadeTrail(); return; }
+    var dx = e.clientX - ps.x, dy = e.clientY - ps.y;
+    var dt = performance.now() - ps.t;
+    var dist = Math.hypot(dx, dy);
+
+    if (ps.mode === 'interactive' && inter && !ps.fired) {
+      if (dist < 24 && dt < 400) { // tap
+        var now = performance.now();
+        if (inter.fieldHuman && !inter.throwLocked) {
+          if (now - lastTapAt < 360) diveFielder(); // double-tap dive
+          throwBall();
+        } else if (inter.batHuman && inter.attemptRun === null) {
+          chooseRun(false); // tap = stay when not fielding
+        }
+        lastTapAt = now;
+      }
+      return;
+    }
+    if (ps.mode === 'bat-swipe' && !ps.fired) {
+      if (dist >= SWIPE_THRESHOLD) {
+        // Slow swipe that only crossed on release: full-swipe power.
+        fireGestureShot(dx, dy, dt, performance.now());
+      } else {
+        // Tap = leave, hold = defend (gestureShot decides).
+        fireGestureShot(dx, dy, dt, performance.now());
+      }
+      fadeTrail();
+    }
+    // bowl-aim / crease-drag: nothing on release (swipe-up already fired).
+  }
+  stage.addEventListener('pointerup', function (e) { endPointer(e, false); });
+  stage.addEventListener('pointercancel', function (e) { endPointer(e, true); });
 
   function arrowDirFromKeys() {
     var up = keysDown.arrowup, down = keysDown.arrowdown;
@@ -1120,8 +1487,23 @@
 
     if (!els.pass.classList.contains('hidden') && (key === ' ' || key === 'enter')) { els.btnPassReady.click(); return; }
     if (!els.breakPanel.classList.contains('hidden') && key === 'enter' && !els.btnBreakContinue.classList.contains('hidden')) { els.btnBreakContinue.click(); return; }
+    if (replayState) { skipReplay(); return; } // any key skips the replay
     if (!match || match.phase !== 'playing') return;
-    if (key === 'c') { cycleCamera(); return; }
+    if (key === 'c' && !inter) { cycleCamera(); return; }
+    if (inter) {
+      // Decision window: keys are repurposed — R run, T stay,
+      // arrows/WASD move the fielder, Space throws, V dives.
+      var step = 22;
+      if (key === 'r') chooseRun(true);
+      else if (key === 't') chooseRun(false);
+      else if (key === 'v') { diveFielder(); throwBall(); }
+      else if (key === ' ' || key === 'enter') { if (inter.fieldHuman) throwBall(); }
+      else if (key === 'arrowleft' || key === 'a') moveFielder(-step, 0);
+      else if (key === 'arrowright' || key === 'd') moveFielder(step, 0);
+      else if (key === 'arrowup' || key === 'w') moveFielder(0, -step);
+      else if (key === 'arrowdown' || key === 's') moveFielder(0, step);
+      return;
+    }
 
     var bowlingVisible = !els.controlsBowling.classList.contains('hidden');
     if (bowlingVisible) {
@@ -1180,7 +1562,9 @@
     }
   });
 
-  /* Resolve a ball (local / computer / online host only — host is authoritative). */
+  /* Resolve a ball (local / computer / online host only — host is authoritative).
+     v4: compute the base outcome; if it offers a running/fielding decision,
+     open the interactive window BEFORE applying it. */
   function resolveBall(shot) {
     if (!match || turn.resolved) return;
     turn.resolved = true;
@@ -1192,7 +1576,49 @@
       creaseX: shot && typeof shot.creaseX === 'number' ? shot.creaseX
         : (match.mode === 'online' && !iAmBatting() ? turn.remoteCreaseX : turn.creaseX)
     });
+    enrichOutcome(outcome, shot);
+    var info = interactiveInfo(outcome);
+    if (info && (info.canRun || info.canField) && interactiveEligible(outcome, info)) {
+      startInteractive(outcome, shot, info, false);
+      return;
+    }
+    finalizeOutcome(outcome, shot);
+  }
+  function enrichOutcome(outcome, shot) {
+    if (typeof outcome.speedKmh !== 'number') outcome.speedKmh = estimateSpeedKmh(turn.delivery);
+    if (typeof outcome.power !== 'number') {
+      outcome.power = shot && typeof shot.power === 'number' ? clamp01(shot.power) : 0;
+    }
+    scene.lastSpeedKmh = outcome.speedKmh;
+    return outcome;
+  }
+  function interactiveEligible(outcome, info) {
+    if (!outcome || outcome.wicket || outcome.runs >= 6) return false; // 4s can be saved by fielding
+    // Never delay a match/innings-ending ball behind a decision window.
+    var safe = typeof info.safeRuns === 'number' ? info.safeRuns : outcome.runs;
+    if (match.innings === 2 && match.target != null && match.runs + safe >= match.target) return false;
+    if (outcome.legal && match.balls + 1 >= match.oversLimit * 6) return false;
+    return true;
+  }
+  function finalizeOutcome(outcome, shot) {
+    normalizeMatchData();
+    var wagonBefore = match.wagon[0].length + match.wagon[1].length;
+    var pitchBefore = match.pitchMap.length;
+    var inningsIdx = match.innings - 1;
     var events = GCC.applyOutcome(match, outcome);
+    // Fallbacks only if state.js didn't record wagon/pitch data itself.
+    if (match.wagon[0].length + match.wagon[1].length === wagonBefore &&
+        typeof outcome.sector === 'number' && outcome.shotId && outcome.shotId !== 'leave') {
+      match.wagon[inningsIdx].push({
+        innings: inningsIdx + 1, sector: outcome.sector, runs: outcome.runs,
+        shotId: outcome.shotId, wicket: !!outcome.wicket
+      });
+    }
+    if (match.pitchMap.length === pitchBefore && turn.delivery) {
+      match.pitchMap.push({
+        aimX: turn.delivery.aimX, aimY: turn.delivery.aimY, type: turn.delivery.type
+      });
+    }
     saveMatch();
     if (match.mode === 'online' && match.role === 'host') {
       GCC.net.send({
@@ -1208,6 +1634,334 @@
     playOutcome(outcome, shot ? shot.direction : null, events);
   }
 
+  /* ================= Interactive running + fielding ================= */
+  function clearInteractive() {
+    if (inter && inter.timer) clearTimeout(inter.timer);
+    if (inter && inter.earlyTimer) clearTimeout(inter.earlyTimer);
+    inter = null;
+    scene.interactive = false;
+    scene.runAttempt = false;
+    scene.fielding = { active: false, dx: 0, dz: 0, dive: false, quality: 0 };
+    if (els.fielderMarker) els.fielderMarker.classList.add('hidden');
+    if (els.controlsInteractive && !els.controlsInteractive.classList.contains('hidden')) {
+      showControls(null);
+    }
+  }
+  function fielderTarget(outcome) {
+    var sector = typeof outcome.sector === 'number' ? outcome.sector : 0;
+    var rad = sector * Math.PI / 180;
+    return { x: Math.sin(rad), y: -Math.cos(rad) }; // screen-space direction
+  }
+  function startInteractive(base, shot, info, isGuest) {
+    clearInteractive();
+    var batHuman = humanBatting();
+    var fieldHuman = humanBowling();
+    inter = {
+      ballSeq: turn.ballSeq, base: base, shot: shot, info: info, isGuest: !!isGuest,
+      startedAt: performance.now(), deadline: performance.now() + INTERACTIVE_MS,
+      batHuman: batHuman, fieldHuman: fieldHuman,
+      attemptRun: null, fieldingQuality: null, throwQuality: null,
+      throwLocked: false, remoteInput: null, timer: null, earlyTimer: null,
+      fielder: { x: 0, y: 0, dive: false },
+      target: fielderTarget(base)
+    };
+    // AI supplies its side immediately in computer mode.
+    if (match.mode === 'computer') {
+      if (!batHuman) inter.attemptRun = aiRunDecision(base);
+      if (!fieldHuman) {
+        inter.fieldingQuality = aiFieldingQuality();
+        inter.throwQuality = clamp01(inter.fieldingQuality + (Math.random() - 0.5) * 0.15);
+        inter.throwLocked = true;
+      }
+    }
+    // Preview animation of the base outcome during the window.
+    scene.phase = 'interactive';
+    scene.phaseStart = performance.now();
+    scene.outcomeMs = INTERACTIVE_MS;
+    scene.outcome = base;
+    scene.interactive = true;
+    scene.runAttempt = false;
+    scene.fielding = { active: true, dx: 0, dz: 0, dive: false, quality: 0 };
+    scene.shotDirection = shot ? shot.direction : scene.shotDirection;
+    if (base.shotId) scene.shotId = base.shotId;
+    scene.shotLoft = !!base.loft;
+    scene.showLandingMarker = false;
+    scene.showAimMarker = false;
+    scene.showTimingRing = false;
+    scene.excitement = 0.55;
+    if (typeof base.speedKmh === 'number') scene.lastSpeedKmh = base.speedKmh;
+    if (base.timingLabel) {
+      showTimingFeedback((base.shotName ? base.shotName + ' · ' : '') + base.timingLabel,
+        base.timingLabel.indexOf('Perfect') === 0 ? 'perfect'
+        : base.timingLabel.indexOf('Good') === 0 ? 'good' : 'bad');
+    }
+    if (shot && shot.direction && shot.direction !== 'defend' && base.quality > 0.25) {
+      GCC.audio.batHit(Math.min(1, base.quality));
+      haptic(18);
+    }
+    updateHUD();
+    showInteractiveControls();
+    var safe = info.safeRuns, max = info.maxRuns;
+    setCommentary((info.reason || ('Into the gap! Safe: ' + safe +
+      (safe === 1 ? ' run' : ' runs') + (max > safe ? ' — push for ' + max + '?' : ''))) +
+      (base.speedKmh ? ' · ⚡ ' + base.speedKmh + ' km/h' : ''));
+    if (!isGuest && match.mode === 'online' && match.role === 'host') {
+      GCC.net.send({
+        type: 'interactive_start', ballSeq: turn.ballSeq,
+        baseOutcome: base, info: info, deadlineMs: INTERACTIVE_MS,
+        delivery: turn.delivery, shot: shot || null
+      });
+    }
+    if (inter.attemptRun !== null) scene.runAttempt = !!inter.attemptRun;
+    if (inter.fieldingQuality !== null) scene.fielding.quality = inter.fieldingQuality;
+    inter.timer = setTimeout(function () { finishInteractive(true); }, INTERACTIVE_MS);
+    // No human decision needed (e.g. boundary save vs AI fielding):
+    // show the chase briefly, then resolve — don't stall for 3.2s.
+    if (!isGuest && interactiveInputsComplete()) {
+      inter.earlyTimer = setTimeout(function () { finishInteractive(false); }, 1050);
+    }
+  }
+  function showInteractiveControls() {
+    if (!inter) return;
+    var info = inter.info;
+    var local = match.mode === 'local';
+    els.interactiveRunGroup.classList.toggle('hidden', !(inter.batHuman && info.canRun));
+    els.interactiveFieldGroup.classList.toggle('hidden', !(inter.fieldHuman && info.canField));
+    els.interactiveRunLabel.textContent = local
+      ? '🏃 ' + playerLabel(match.batting) + ' batting' : '🏃 Batting';
+    els.interactiveFieldLabel.textContent = local
+      ? '🧤 ' + playerLabel(GCC.bowlingIndex(match)) + ' fielding' : '🧤 Fielding';
+    els.btnRun.textContent = 'RUN! 🏃' + (info.maxRuns > info.safeRuns ? ' (' + info.maxRuns + ')' : '');
+    els.btnStay.textContent = 'STAY ✋ (' + info.safeRuns + ')';
+    els.btnRun.disabled = false; els.btnStay.disabled = false;
+    els.btnThrow.disabled = false; els.btnDive.disabled = false;
+    [els.btnRun, els.btnStay, els.btnThrow, els.btnDive].forEach(function (b) {
+      b.classList.remove('chosen');
+    });
+    els.interactivePrompt.textContent = !info.canRun && info.canField
+      ? '🧤 ' + (info.reason || 'Chase it down — save the runs!')
+      : inter.batHuman && inter.fieldHuman
+      ? '🏃 Run or stay? · 🧤 Chase it down and throw!'
+      : inter.batHuman ? '🏃 Push for the extra run?'
+      : inter.fieldHuman ? '🧤 Chase it down — throw at the stumps!'
+      : '🏃 They\'re deciding…';
+    if (els.fielderMarker) {
+      els.fielderMarker.classList.toggle('hidden', !(inter.fieldHuman && info.canField));
+      els.fielderMarker.classList.remove('dive');
+      positionFielderMarker();
+    }
+    showControls(els.controlsInteractive);
+  }
+  function positionFielderMarker() {
+    if (!inter || !els.fielderMarker) return;
+    var px = 50 + inter.fielder.x / Math.max(320, window.innerWidth) * 100;
+    var py = 62 + inter.fielder.y / Math.max(420, window.innerHeight) * 100;
+    els.fielderMarker.style.left = GCC.clamp(px, 4, 96) + '%';
+    els.fielderMarker.style.top = GCC.clamp(py, 12, 88) + '%';
+  }
+  function moveFielder(dxPx, dyPx) {
+    if (!inter || inter.throwLocked) return;
+    inter.fielder.x = GCC.clamp(inter.fielder.x + dxPx, -240, 240);
+    inter.fielder.y = GCC.clamp(inter.fielder.y + dyPx, -240, 240);
+    scene.fielding.dx = inter.fielder.x / 120;
+    scene.fielding.dz = -inter.fielder.y / 120;
+    scene.fielding.quality = computeFieldingQuality().fieldingQuality;
+    positionFielderMarker();
+  }
+  function diveFielder() {
+    if (!inter || inter.throwLocked || inter.fielder.dive) return;
+    inter.fielder.dive = true;
+    scene.fielding.dive = true;
+    // Dive lunges toward the ball.
+    moveFielder(inter.target.x * 34, inter.target.y * 34);
+    if (els.fielderMarker) els.fielderMarker.classList.add('dive');
+    haptic(30);
+  }
+  function computeFieldingQuality() {
+    // Believable model: how far the fielder moved toward the ball's sector,
+    // plus dive bonus; throw quality peaks mid-window (set, then throw).
+    var f = inter.fielder;
+    var dist = Math.hypot(f.x, f.y);
+    var align = dist > 4 ? (f.x * inter.target.x + f.y * inter.target.y) / dist : 0;
+    var moveScore = clamp01(dist / 150) * (0.3 + 0.7 * Math.max(0, align));
+    var fq = clamp01(0.22 + 0.62 * moveScore + (f.dive ? 0.13 : 0));
+    var frac = clamp01((performance.now() - inter.startedAt) / INTERACTIVE_MS);
+    var tq = inter.throwLocked
+      ? clamp01(1 - Math.abs(frac - 0.62) * 1.35)
+      : 0.32; // never threw: loopy late return
+    return { fieldingQuality: Math.round(fq * 100) / 100, throwQuality: Math.round(tq * 100) / 100 };
+  }
+  function sendGuestInteractiveInput() {
+    if (!inter || !inter.isGuest) return;
+    var payload = { type: 'interactive_input', ballSeq: inter.ballSeq };
+    if (inter.batHuman && inter.attemptRun !== null) payload.attemptRun = inter.attemptRun;
+    if (inter.fieldHuman && inter.throwLocked) {
+      payload.fieldingQuality = inter.fieldingQuality;
+      payload.throwQuality = inter.throwQuality;
+    }
+    GCC.net.send(payload);
+  }
+  function chooseRun(attempt) {
+    if (!inter || !inter.batHuman || inter.attemptRun !== null) return;
+    inter.attemptRun = !!attempt;
+    scene.runAttempt = !!attempt;
+    els.btnRun.disabled = true; els.btnStay.disabled = true;
+    (attempt ? els.btnRun : els.btnStay).classList.add('chosen');
+    haptic(attempt ? 24 : 10);
+    sendGuestInteractiveInput();
+    maybeFinishInteractiveEarly();
+  }
+  function throwBall() {
+    if (!inter || !inter.fieldHuman || inter.throwLocked) return;
+    inter.throwLocked = true;
+    var q = computeFieldingQuality();
+    inter.fieldingQuality = q.fieldingQuality;
+    inter.throwQuality = q.throwQuality;
+    scene.fielding.quality = q.fieldingQuality;
+    els.btnThrow.disabled = true; els.btnDive.disabled = true;
+    els.btnThrow.classList.add('chosen');
+    haptic(20);
+    sendGuestInteractiveInput();
+    maybeFinishInteractiveEarly();
+  }
+  if (els.btnRun) els.btnRun.addEventListener('click', function () { GCC.audio.unlock(); chooseRun(true); });
+  if (els.btnStay) els.btnStay.addEventListener('click', function () { GCC.audio.unlock(); chooseRun(false); });
+  if (els.btnThrow) els.btnThrow.addEventListener('click', function () { GCC.audio.unlock(); throwBall(); });
+  if (els.btnDive) els.btnDive.addEventListener('click', function () {
+    GCC.audio.unlock(); diveFielder(); throwBall();
+  });
+  function interactiveInputsComplete() {
+    if (!inter) return false;
+    var runDone = !inter.info.canRun || inter.attemptRun !== null ||
+      (inter.remoteInput && typeof inter.remoteInput.attemptRun === 'boolean');
+    var fieldDone = !inter.info.canField || inter.throwLocked ||
+      (inter.remoteInput && typeof inter.remoteInput.fieldingQuality === 'number');
+    // Online: the remote side must have answered for its role.
+    if (match.mode === 'online' && !inter.isGuest) {
+      var guestBatting = match.batting === 1;
+      if (guestBatting && inter.info.canRun &&
+          !(inter.remoteInput && typeof inter.remoteInput.attemptRun === 'boolean')) runDone = false;
+      if (!guestBatting && inter.info.canField &&
+          !(inter.remoteInput && typeof inter.remoteInput.fieldingQuality === 'number')) fieldDone = false;
+    }
+    return runDone && fieldDone;
+  }
+  function maybeFinishInteractiveEarly() {
+    if (!inter || inter.isGuest) return; // guest waits for host's outcome
+    if (!interactiveInputsComplete()) return;
+    clearTimeout(inter.timer);
+    inter.earlyTimer = setTimeout(function () { finishInteractive(false); }, 380);
+  }
+  function finishInteractive(timedOut) {
+    if (!inter) return;
+    if (inter.isGuest) {
+      // Host resolves and sends the final outcome; just lock our controls.
+      els.btnRun.disabled = true; els.btnStay.disabled = true;
+      els.btnThrow.disabled = true; els.btnDive.disabled = true;
+      els.interactivePrompt.textContent = 'Waiting for the result…';
+      return;
+    }
+    var done = inter;
+    clearTimeout(done.timer);
+    clearTimeout(done.earlyTimer);
+    // Timeout defaults: stay + AI fielding (or the fielder's movement so far).
+    var attemptRun = done.attemptRun;
+    if (attemptRun === null && done.remoteInput &&
+        typeof done.remoteInput.attemptRun === 'boolean') {
+      attemptRun = done.remoteInput.attemptRun;
+    }
+    if (attemptRun === null) attemptRun = false;
+    var fq = done.fieldingQuality, tq = done.throwQuality;
+    if (fq === null && done.remoteInput && typeof done.remoteInput.fieldingQuality === 'number') {
+      fq = done.remoteInput.fieldingQuality;
+      tq = done.remoteInput.throwQuality;
+    }
+    if (fq === null) {
+      if (done.fieldHuman) {
+        var q = computeFieldingQuality();
+        fq = q.fieldingQuality; tq = q.throwQuality;
+      } else {
+        fq = aiFieldingQuality();
+        tq = clamp01(fq + (Math.random() - 0.5) * 0.15);
+      }
+    }
+    var finalOutcome = resolveInteractive(done.base, {
+      attemptRun: !!attemptRun,
+      fieldingQuality: clamp01(fq),
+      throwQuality: clamp01(typeof tq === 'number' ? tq : fq)
+    }) || done.base;
+    enrichOutcome(finalOutcome, done.shot);
+    if (finalOutcome.dismissal === 'runout') {
+      finalOutcome.banner = finalOutcome.banner || 'WICKET!';
+      haptic([60, 40, 90]);
+    }
+    clearInteractive();
+    finalizeOutcome(finalOutcome, done.shot);
+  }
+  function hostOnInteractiveInput(msg) {
+    if (!inter || inter.isGuest || msg.ballSeq !== inter.ballSeq) return;
+    var guestBatting = match.batting === 1;
+    inter.remoteInput = inter.remoteInput || {};
+    // Validate side: guest may only answer for their own role. Clamp values.
+    if (guestBatting && typeof msg.attemptRun === 'boolean') {
+      inter.remoteInput.attemptRun = msg.attemptRun;
+      scene.runAttempt = msg.attemptRun;
+    }
+    if (!guestBatting && typeof msg.fieldingQuality === 'number') {
+      inter.remoteInput.fieldingQuality = clamp01(msg.fieldingQuality);
+      inter.remoteInput.throwQuality = clamp01(
+        typeof msg.throwQuality === 'number' ? msg.throwQuality : msg.fieldingQuality);
+    }
+    maybeFinishInteractiveEarly();
+  }
+  function guestOnInteractiveStart(msg) {
+    if (!match || match.phase !== 'playing') return;
+    turn.ballSeq = msg.ballSeq;
+    turn.delivery = msg.delivery || turn.delivery;
+    scene.delivery = turn.delivery;
+    var base = msg.baseOutcome || {};
+    enrichOutcome(base, msg.shot);
+    // Guest shows their side's controls; base outcome is NOT applied here.
+    startInteractive(base, msg.shot || null, msg.info || interactiveInfo(base), true);
+  }
+
+  /* ================= Slow-mo replays ================= */
+  function replayEligible(outcome) {
+    return outcome && (outcome.runs >= 4 || outcome.wicket);
+  }
+  function startReplay(proceed) {
+    replayState = { proceed: proceed };
+    scene.phase = 'replay';
+    scene.replay = true;
+    scene.phaseStart = performance.now();
+    scene.outcomeMs = REPLAY_MS;
+    setCommentary('🎬 Replay — slow motion');
+    if (els.btnSkipReplay) els.btnSkipReplay.classList.remove('hidden');
+    setTimer(function () { finishReplay(); }, REPLAY_MS);
+  }
+  function finishReplay() {
+    if (!replayState) return;
+    var proceed = replayState.proceed;
+    replayState = null;
+    scene.replay = false;
+    if (els.btnSkipReplay) els.btnSkipReplay.classList.add('hidden');
+    if (proceed) proceed();
+  }
+  function skipReplay() {
+    if (!replayState) return;
+    clearTimers();
+    finishReplay();
+  }
+  function cancelReplay() {
+    // Visual only: a new delivery/next ball cancels without side effects.
+    replayState = null;
+    scene.replay = false;
+    if (els.btnSkipReplay) els.btnSkipReplay.classList.add('hidden');
+  }
+  if (els.btnSkipReplay) els.btnSkipReplay.addEventListener('click', function () {
+    GCC.audio.unlock(); skipReplay();
+  });
+
   function outcomeDuration(outcome) {
     if (!outcome) return 2200;
     if (outcome.runs === 6) return 3300;
@@ -1217,9 +1971,14 @@
     return 2200;
   }
   function playOutcome(outcome, shotDirection, events) {
+    clearInteractive();
     scene.phase = 'outcome';
-    scene.phaseStart = performance.now();
     scene.outcomeMs = outcomeDuration(outcome);
+    // After an interactive window the ball is already in the outfield:
+    // backdate the outcome timeline so the throw/run continues seamlessly
+    // instead of replaying the shot from contact.
+    scene.phaseStart = performance.now() -
+      (outcome.interactiveResolved ? scene.outcomeMs * 0.45 : 0);
     scene.outcome = outcome;
     scene.outcomeSeq = match ? match.ballSeq : scene.outcomeSeq + 1;
     scene.shotDirection = shotDirection;
@@ -1228,6 +1987,7 @@
     scene.shotLoft = !!outcome.loft;
     scene.showLandingMarker = false;
     scene.showAimMarker = false;
+    if (typeof outcome.speedKmh === 'number') scene.lastSpeedKmh = outcome.speedKmh;
     if (outcome.timingLabel) {
       var cls = outcome.timingLabel.indexOf('Perfect') === 0 ? 'perfect'
         : outcome.timingLabel.indexOf('Good') === 0 ? 'good' : 'bad';
@@ -1240,32 +2000,44 @@
     scene.celebrate = !!outcome.wicket;
     showControls(null);
     updateHUD();
-    setCommentary(outcome.commentary);
-    if (shotDirection && shotDirection !== 'defend' && outcome.quality > 0.25) {
+    setCommentary(outcome.commentary +
+      (outcome.speedKmh ? ' · ⚡ ' + outcome.speedKmh + ' km/h' : ''));
+    if (!outcome.interactiveResolved && shotDirection && shotDirection !== 'defend' && outcome.quality > 0.25) {
       GCC.audio.batHit(Math.min(1, outcome.quality));
-    } else if (shotDirection === 'defend') {
+    } else if (!outcome.interactiveResolved && shotDirection === 'defend') {
       GCC.audio.batHit(0.25);
     }
+    if (outcome.wicket) haptic([70, 40, 110]);
+    else if (outcome.runs >= 6) haptic([40, 30, 40, 30, 90]);
+    else if (outcome.runs >= 4) haptic([35, 25, 60]);
+    else if (shotDirection && outcome.quality > 0.4) haptic(16);
     setTimer(function () { GCC.audio.forOutcome(outcome); }, outcome.wicket ? 250 : 420);
     if (outcome.banner) {
       var cls = outcome.banner === 'SIX!' ? 'gold'
-        : outcome.banner === 'WICKET!' ? 'red'
-        : outcome.banner === 'FOUR!' ? 'teal' : '';
+        : (outcome.banner === 'WICKET!' || outcome.banner === 'RUN OUT!') ? 'red'
+        : (outcome.banner === 'FOUR!' || outcome.banner === 'SAVED!') ? 'teal' : '';
       showBanner(outcome.banner, cls);
     }
     setTimer(function () {
       if (!match) return;
-      if (events && events.matchEnded) showResult();
-      else if (events && events.inningsEnded) showBreak();
-      else if (match.phase === 'result') showResult();
-      else if (match.phase === 'break') showBreak();
-      else nextBall();
-    }, scene.outcomeMs + 450);
+      var proceed = function () {
+        if (!match) return;
+        if (events && events.matchEnded) showResult();
+        else if (events && events.inningsEnded) showBreak();
+        else if (match.phase === 'result') showResult();
+        else if (match.phase === 'break') showBreak();
+        else nextBall();
+      };
+      if (replayEligible(outcome)) startReplay(proceed);
+      else proceed();
+    }, scene.outcomeMs * (outcome.interactiveResolved ? 0.55 : 1) + 450);
   }
 
   /* ---------------- Innings break & result ---------------- */
   function showBreak() {
     clearTimers();
+    cancelReplay();
+    clearInteractive();
     showControls(null);
     syncSceneTeams();
     updateHUD();
@@ -1288,6 +2060,7 @@
       wait.textContent = 'Waiting for the host to start the chase…';
       els.breakText.appendChild(wait);
     }
+    drawWagon(els.breakWagonCanvas);
     showPanel(els.breakPanel);
     setCommentary(null);
   }
@@ -1307,6 +2080,8 @@
 
   function showResult() {
     clearTimers();
+    cancelReplay();
+    clearInteractive();
     showControls(null);
     updateHUD();
     setCommentary(null);
@@ -1328,6 +2103,7 @@
       : '';
     els.btnRematch.textContent = match.mode === 'online' && match.role === 'guest'
       ? 'Ask for Rematch ↻' : 'Rematch ↻';
+    drawWagon(els.resultWagonCanvas);
     showPanel(els.result);
     GCC.audio.cheer(true);
   }
@@ -1379,6 +2155,8 @@
   function leaveToMenu(notifyOpponent) {
     intentionalLeave = true;
     clearTimers();
+    cancelReplay();
+    clearInteractive();
     hideReleaseMeter();
     setLoft(false);
     setDefend(false);
@@ -1396,6 +2174,9 @@
     GCC.storage.clear();
     els.hud.classList.add('hidden');
     els.btnLeave.classList.add('hidden');
+    if (els.btnWagon) els.btnWagon.classList.add('hidden');
+    if (els.panelWagon) els.panelWagon.classList.add('hidden');
+    scene.lastSpeedKmh = null;
     setCommentary(null);
     showControls(null);
     scene.phase = 'idle';
@@ -1540,6 +2321,7 @@
       return;
     }
     if (!match) return;
+    if (msg.type === 'interactive_input') { hostOnInteractiveInput(msg); return; }
     if (msg.type === 'field') {
       // Only the bowling side sets the field.
       if (!iAmBowling() && msg.field) {
@@ -1581,6 +2363,7 @@
           direction: msg.shot.direction,
           timing: GCC.clamp(msg.shot.timing || 0, -800, 800),
           loft: !!msg.shot.loft,
+          power: clamp01(typeof msg.shot.power === 'number' ? msg.shot.power : 0.68),
           creaseX: GCC.clamp(msg.shot.creaseX || 0, GCC.CREASE_MIN, GCC.CREASE_MAX)
         };
         turn.remoteCreaseX = shot.creaseX;
@@ -1776,6 +2559,7 @@
     }
     if (msg.type === 'start' || msg.type === 'resume') {
       match = msg.state;
+      normalizeMatchData();
       lobby = null;
       saveMatch();
       if (msg.type === 'start' && match.tossText) toast(match.tossText, true);
@@ -1801,6 +2585,7 @@
       }
       return;
     }
+    if (msg.type === 'interactive_start') { guestOnInteractiveStart(msg); return; }
     if (msg.type === 'delivery_start') {
       if (match.phase === 'playing') {
         turn.ballSeq = msg.ballSeq;
@@ -1812,6 +2597,7 @@
         inningsEnded: msg.state.phase === 'break'
       };
       match = msg.state;
+      normalizeMatchData();
       saveMatch();
       turn.delivery = msg.delivery;
       scene.delivery = msg.delivery;
@@ -1821,6 +2607,7 @@
         scene.shotDir = msg.shot.dir || scene.shotDir;
       }
       if (typeof msg.creaseX === 'number') turn.remoteCreaseX = msg.creaseX;
+      enrichOutcome(msg.outcome, msg.shot);
       playOutcome(msg.outcome, msg.shotDirection, events);
     } else if (msg.type === 'state_sync') {
       match = msg.state;
@@ -1873,6 +2660,10 @@
     scene.excitement = Math.max(0, scene.excitement - 0.004);
     if (turn.meterActive) {
       els.meterNeedle.style.left = (meterPosition(now) * 100) + '%';
+    }
+    if (inter && els.interactiveTimerFill) {
+      els.interactiveTimerFill.style.width =
+        Math.max(0, (inter.deadline - now) / INTERACTIVE_MS * 100) + '%';
     }
     var frameDt = lastFrameAt ? Math.min(0.05, (now - lastFrameAt) / 1000) : 0.016;
     lastFrameAt = now;
@@ -1929,6 +2720,7 @@
     }
     if (saved && saved.teamCodes && saved.phase) {
       match = saved;
+      normalizeMatchData();
       if (!match.fieldByTeam) match.fieldByTeam = ['balanced', 'balanced'];
       if (!match.fieldPreset) match.fieldPreset = match.fieldByTeam[GCC.bowlingIndex(match)];
       scene.fieldPreset = match.fieldPreset;

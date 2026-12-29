@@ -114,4 +114,156 @@ for (const shotId of ['cover-drive', 'sweep', 'reverse-sweep', 'cut', 'pull', 'h
 }
 console.log('  v3 fields/aim/crease/shots: PASS');
 
+// --- V4: run-out (throw to stumps, bails off, short of crease) ---
+{
+  const plan = ballCycle(base.delivery, 'leg',
+    { runs: 1, wicket: true, dismissal: 'runout', extra: null, shotName: 'Flick', sector: 72 },
+    { runAttempt: true, shotId: 'flick' });
+  assert.strictEqual(plan.kind, 'runout', 'runout outcome plan kind');
+  assert.strictEqual(plan.runoutEnd, 'striker', 'attempting 2nd run: throw at striker end');
+  assert(Math.abs(plan.throwTarget.z - -10.06) < 0.01, 'throw target is the far stumps');
+  const run = api._test.getRunState();
+  assert.strictEqual(run.mode, 'runout');
+  assert(run.total > 1.6 && run.total < 1.85, 'batsman short of crease, total=' + run.total);
+  const bail = api._test.stumpsFar.bails[0];
+  assert(bail.mesh.position.distanceTo(bail.home) > 0.5, 'bails knocked off by the throw');
+  console.log('  v4 runout: PASS');
+}
+
+// --- V4: manual running — turn back and committed extra run ---
+{
+  ballCycle(base.delivery, 'leg',
+    { runs: 1, wicket: false, dismissal: null, extra: null, shotName: 'Flick', sector: 72 },
+    { runAttempt: false, shotId: 'flick' });
+  assert.strictEqual(api._test.getRunState().mode, 'turn-back');
+  ballCycle(base.delivery, 'leg',
+    { runs: 2, wicket: false, dismissal: null, extra: null, shotName: 'Flick', sector: 72 },
+    { runAttempt: true, shotId: 'flick' });
+  const run = api._test.getRunState();
+  assert.strictEqual(run.mode, 'extra-run');
+  assert(Math.abs(run.total - 2) < 0.05, 'extra run completed, total=' + run.total);
+  console.log('  v4 manual running: PASS');
+}
+
+// --- V4: slow-motion replay from a different camera ---
+{
+  frames({ ...base, phase: 'idle', phaseStart: now }, 20);
+  const start = now;
+  const replayState = {
+    ...base, phase: 'replay', replay: true, phaseStart: start, outcomeMs: 6000,
+    shotDirection: 'straight', shotLoft: true, shotId: 'straight-drive',
+    outcome: { runs: 6, wicket: false, dismissal: null, extra: null, sector: 0 },
+    outcomeSeq: 424242
+  };
+  frames(replayState, 36); // p=0.3: virtual delivery, slow motion
+  let replay = api._test.getReplay();
+  assert.strictEqual(replay.active, true, 'replay active');
+  assert.strictEqual(replay.virtualPhase, 'delivery', 'replay re-animates the delivery');
+  assert.strictEqual(replay.angle, 'high-wide', 'six replay uses high-wide angle');
+  assert.strictEqual(replay.kind, 'six');
+  const ballMid = api._test.getBallPos();
+  assert(ballMid.z > -9.5 && ballMid.z < 9.5, 'ball mid-delivery in replay, z=' + ballMid.z);
+  assert(api._test.camera.position.x < -10, 'replay camera is not the broadcast angle');
+  frames(replayState, 84); // p=1: virtual outcome complete
+  replay = api._test.getReplay();
+  assert(replay.progress > 0.98, 'replay progress completes');
+  assert.strictEqual(api._test.getOutcomePlan().kind, 'six', 'replay plan kind');
+  frames({ ...base, phase: 'idle', phaseStart: now }, 6);
+  assert.strictEqual(api._test.getReplay().active, false, 'replay ends cleanly');
+
+  // Bowled replay uses the stump-cam angle.
+  const start2 = now;
+  frames({
+    ...base, phase: 'replay', replay: true, phaseStart: start2, outcomeMs: 5000,
+    shotDirection: 'straight',
+    outcome: { runs: 0, wicket: true, dismissal: 'bowled', extra: null },
+    outcomeSeq: 434343
+  }, 12);
+  assert.strictEqual(api._test.getReplay().angle, 'stump-cam');
+  assert.strictEqual(api._test.getOutcomePlan().kind, 'bowled');
+  frames({ ...base, phase: 'idle', phaseStart: now }, 6);
+  console.log('  v4 replay: PASS');
+}
+
+// --- V4: interactive window + player-controlled fielding ---
+{
+  frames({ ...base, phase: 'idle', phaseStart: now }, 60); // fielders settle home
+  const start = now;
+  const intState = {
+    ...base, phase: 'interactive', interactive: true, phaseStart: start, outcomeMs: 4000,
+    shotDirection: 'leg', shotId: 'flick',
+    outcome: { runs: 1, wicket: false, dismissal: null, extra: null, sector: 72 },
+    outcomeSeq: 515151,
+    fielding: { active: true, dx: 1, dz: 0, dive: false, quality: 0.8 }
+  };
+  frames(intState, 12);
+  assert.strictEqual(api._test.isInteractive(), true, 'interactive phase recognised');
+  const controlled = api._test.getControlledFielder();
+  assert(controlled, 'nearest fielder is player-controlled');
+  assert.strictEqual(api._test.fieldingRing.visible, true, 'highlight ring under controlled fielder');
+  assert.strictEqual(api._test.getFielding().ringVisible, true);
+  const x0 = controlled.root.position.x;
+  frames(intState, 30);
+  assert(controlled.root.position.x - x0 > 3,
+    'controlled fielder moves with dx, moved=' + (controlled.root.position.x - x0));
+  const run = api._test.getRunState();
+  assert.strictEqual(run.mode, 'hesitate', 'batsmen hesitate mid-pitch');
+  assert(Math.abs(run.frac - 0.5) < 0.08, 'hesitating mid-pitch, frac=' + run.frac);
+  // Ball rolls to the fielder area and holds during the window.
+  const ballHold = api._test.getBallPos().clone();
+  frames({ ...intState, fielding: { active: true, dx: 0, dz: 0, dive: false, quality: 0.8 } }, 20);
+  assert(api._test.getBallPos().distanceTo(ballHold) < 0.25, 'ball holds with fielder');
+  // Dive animation.
+  const divesBefore = api._test.getFielding().diveCount;
+  frames({ ...intState, fielding: { active: true, dx: 0, dz: 0, dive: true, quality: 0.9 } }, 3);
+  const fielding = api._test.getFielding();
+  assert.strictEqual(fielding.diving, true, 'dive in progress');
+  assert(fielding.diveCount > divesBefore, 'dive triggered');
+  assert(controlled.pose.lean > 0.7 || controlled.pose.hipY < 0.75,
+    'dive pose: lean=' + controlled.pose.lean + ' hipY=' + controlled.pose.hipY);
+  frames({ ...base, phase: 'idle', phaseStart: now }, 30);
+  assert.strictEqual(api._test.fieldingRing.visible, false, 'ring hides after fielding ends');
+  console.log('  v4 interactive/fielding: PASS');
+}
+
+// --- V4: 2D fallback renders replay / runout / fielding ---
+{
+  const fs = await import('node:fs');
+  const vm = await import('node:vm');
+  const texts = [];
+  const ctxTarget = {};
+  const ctx = new Proxy(ctxTarget, {
+    get(t, prop) {
+      if (prop === 'createLinearGradient' || prop === 'createRadialGradient') {
+        return () => ({ addColorStop() {} });
+      }
+      if (prop === 'fillText') return (txt) => texts.push(String(txt));
+      if (prop in t) return t[prop];
+      return () => {};
+    },
+    set(t, prop, value) { t[prop] = value; return true; }
+  });
+  const sandbox = { window: { GCC }, console };
+  vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(new URL('../js/render.js', import.meta.url), 'utf8'), sandbox);
+  const render2d = sandbox.window.GCC.render;
+  assert(render2d && typeof render2d.draw === 'function', '2D renderer loaded');
+  const scene2d = {
+    battingTeam: bat, bowlingTeam: bowl, reserveBottom: 190, excitement: 0.3,
+    delivery: base.delivery, shotDirection: 'leg'
+  };
+  let t2 = 5000;
+  render2d.draw(ctx, 900, 700, { ...scene2d, phase: 'replay', replay: true, phaseStart: t2, outcomeMs: 5000,
+    outcome: { runs: 6, wicket: false, dismissal: null, extra: null, sector: 72 } }, t2 + 3000);
+  assert(texts.some((x) => x.includes('REPLAY')), '2D replay label drawn');
+  render2d.draw(ctx, 900, 700, { ...scene2d, phase: 'outcome', phaseStart: t2, outcomeMs: 3000,
+    runAttempt: true, outcome: { runs: 1, wicket: true, dismissal: 'runout', extra: null, sector: 72 } }, t2 + 2600);
+  assert(texts.some((x) => x.includes('RUN OUT')), '2D run-out label drawn');
+  render2d.draw(ctx, 390, 844, { ...scene2d, phase: 'interactive', interactive: true, phaseStart: t2,
+    outcomeMs: 4000, outcome: { runs: 1, wicket: false, dismissal: null, extra: null, sector: 72 },
+    fielding: { active: true, dx: 1, dz: 0, dive: true, quality: 0.8 } }, t2 + 2000);
+  assert(texts.some((x) => x.includes('DIVING') || x.includes('FIELDING')), '2D fielding label drawn');
+  console.log('  v4 2D fallback: PASS');
+}
+
 console.log('scene3d.test.mjs PASS (renders=' + renders + ', meshes=' + meshes + ')');

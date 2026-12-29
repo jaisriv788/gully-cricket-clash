@@ -549,7 +549,19 @@
     return { gloveX: x, gloveY: gloveY };
   }
 
-  function drawFielder(c, x, y, h, team, now, seedPhase, celebrate) {
+  function drawFielder(c, x, y, h, team, now, seedPhase, celebrate, opts) {
+    opts = opts || {};
+    if (opts.highlight) {
+      var pulse = 1 + Math.sin(now * 0.012) * 0.12;
+      c.save();
+      c.strokeStyle = opts.quality > 0.66 ? '#2ee66b' : opts.quality > 0.33 ? '#ffd166' : '#ef476f';
+      c.lineWidth = 3;
+      c.beginPath();
+      c.ellipse(x, y + h * 0.02, h * 0.34 * pulse, h * 0.09 * pulse, 0, 0, Math.PI * 2);
+      c.stroke();
+      c.restore();
+    }
+    if (opts.dive) { x += h * 0.16; y += h * 0.1; }
     var skin = SKIN[seedPhase % SKIN.length];
     var sway = Math.sin(now * 0.0016 + seedPhase * 2.1) * h * 0.012;
     var jump = celebrate ? Math.abs(Math.sin(now * 0.012 + seedPhase)) * h * 0.09 : 0;
@@ -645,6 +657,52 @@
     var from = path.contact;
     var dir = scene.shotDirection;
     var to, arc = 0.04, grow = 0;
+    if (out.dismissal === 'runout' || scene.interactive) {
+      // Ball out to a fielder; interactive holds there, run-out throws
+      // flat at the end under threat (odd completed runs = striker end).
+      var sector = typeof out.sector === 'number' ? out.sector
+        : dir === 'leg' ? 72 : dir === 'off' ? -52 : 0;
+      var sideX = Math.sin(sector * Math.PI / 180);
+      var fielderPt = {
+        x: L.cx + sideX * L.W * 0.32,
+        y: lerp(L.farY, L.nearY, 0.34), r: from.r * 1.05
+      };
+      if (scene.interactive) {
+        var it = easeOut(clamp(Math.min(t, 0.62) / 0.62, 0, 1));
+        return {
+          x: lerp(from.x, fielderPt.x, it),
+          y: lerp(from.y, fielderPt.y, it) - Math.sin(it * Math.PI) * L.H * 0.035,
+          r: lerp(from.r, fielderPt.r, it)
+        };
+      }
+      var toStrikerEnd = (out.runs || 0) % 2 === 1;
+      var stumpPt = toStrikerEnd
+        ? { x: L.cx - L.pitchHalfFar * 0.18, y: L.farY - L.batH * 0.16, r: from.r }
+        : { x: L.cx - L.pitchHalfNear * 0.52, y: L.nearY - L.bowlH * 0.14, r: from.r * 1.5 };
+      if (t < 0.42) {
+        var ft2 = easeOut(t / 0.42);
+        return {
+          x: lerp(from.x, fielderPt.x, ft2),
+          y: lerp(from.y, fielderPt.y, ft2) - Math.sin(ft2 * Math.PI) * L.H * 0.035,
+          r: lerp(from.r, fielderPt.r, ft2)
+        };
+      }
+      if (t < 0.52) return fielderPt; // pickup hold
+      if (t < 0.72) {
+        var tw = easeOut((t - 0.52) / 0.2);
+        return {
+          x: lerp(fielderPt.x, stumpPt.x, tw),
+          y: lerp(fielderPt.y, stumpPt.y, tw) - Math.sin(tw * Math.PI) * L.H * 0.03,
+          r: lerp(fielderPt.r, stumpPt.r, tw)
+        };
+      }
+      var dw = clamp((t - 0.72) / 0.28, 0, 1);
+      return {
+        x: stumpPt.x + dw * L.W * 0.05,
+        y: stumpPt.y + Math.sin(dw * Math.PI) * -L.H * 0.02 + dw * L.H * 0.03,
+        r: stumpPt.r
+      };
+    }
     if (out.wicket && out.dismissal === 'bowled') {
       to = { x: L.cx - L.pitchHalfFar * 0.18, y: L.farY - L.batH * 0.16, r: from.r };
       arc = 0.005;
@@ -684,6 +742,43 @@
   GCC.render = {
     layout: layout,
     draw: function (c, W, H, scene, now) {
+      /* v4: replay re-animates run-up -> delivery -> outcome in slow
+         motion from replay progress; interactive holds at the fielder. */
+      var isReplay = scene.phase === 'replay' || scene.replay === true;
+      if (isReplay || scene.phase === 'interactive') {
+        var eff = {};
+        for (var ek in scene) eff[ek] = scene[ek];
+        eff._trail = scene._trail || [];
+        scene._trail = eff._trail;
+        if (scene.phase === 'interactive') {
+          eff.phase = 'outcome';
+          eff.interactive = true;
+          if (!eff.outcome) eff.outcome = { runs: scene.runsCompleted || 0, wicket: false, dismissal: null, extra: null };
+          if (!eff.outcomeMs) eff.outcomeMs = 3200;
+        } else {
+          var replayMs = scene.outcomeMs || 5200;
+          var rp = clamp((now - (scene.phaseStart || now)) / replayMs, 0, 1);
+          eff.replay = true;
+          eff.interactive = false;
+          eff.fielding = null;
+          eff.showTimingRing = false;
+          eff.showAimMarker = false;
+          if (!eff.outcome) eff.outcome = { runs: 0, wicket: false, dismissal: null, extra: null };
+          if (rp < 0.14) {
+            eff.phase = 'runup'; eff.runupMs = 900;
+            eff.phaseStart = now - (rp / 0.14) * 900;
+          } else if (rp < 0.42) {
+            eff.phase = 'delivery'; eff.deliveryMs = 1300;
+            eff.phaseStart = now - ((rp - 0.14) / 0.28) * 1300;
+            eff.swingStartedAt = eff.phaseStart + 1080;
+          } else {
+            eff.phase = 'outcome'; eff.outcomeMs = 2600;
+            eff.phaseStart = now - ((rp - 0.42) / 0.58) * 2600;
+            eff.swingStartedAt = eff.phaseStart - 220;
+          }
+        }
+        scene = eff;
+      }
       var L = layout(W, H, scene);
       var battingTeam = scene.battingTeam || GCC.TEAMS[0];
       var bowlingTeam = scene.bowlingTeam || GCC.TEAMS[1];
@@ -699,13 +794,20 @@
       var keeperY = L.farY - L.batH * 0.3;
       var keeperPose = { rise: 0 };
       if (scene.phase === 'outcome' && scene.outcome &&
-          (scene.outcome.extra === 'wide' || !scene.shotDirection)) {
+          (scene.outcome.extra === 'wide' || !scene.shotDirection ||
+           (scene.outcome.dismissal === 'runout' && (scene.outcome.runs || 0) % 2 === 1))) {
         keeperPose.rise = easeOut(clamp(elapsed / 500, 0, 1));
       }
       var keeper = drawKeeper(c, keeperX, keeperY, L.batH * 0.92, bowlingTeam, keeperPose);
-      drawFielder(c, L.cx - L.pitchHalfFar * 2.6, keeperY + L.batH * 0.16, L.batH * 0.9, bowlingTeam, now, 3, scene.celebrate);
-      var stumpsBroken = scene.phase === 'outcome' && scene.outcome &&
-        scene.outcome.wicket && scene.outcome.dismissal === 'bowled' && elapsed > 130;
+      drawFielder(c, L.cx - L.pitchHalfFar * 2.6, keeperY + L.batH * 0.16, L.batH * 0.9, bowlingTeam, now, 3, celebrate);
+      var outcomeOt = scene.phase === 'outcome'
+        ? clamp(elapsed / (scene.outcomeMs || 1150), 0, 1) : 0;
+      var isRunout = !!(scene.outcome && scene.outcome.dismissal === 'runout');
+      var celebrate = !!scene.celebrate && !scene.interactive &&
+        !(isRunout && outcomeOt < 0.72);
+      var stumpsBroken = scene.phase === 'outcome' && scene.outcome && !scene.interactive &&
+        ((scene.outcome.dismissal === 'bowled' && elapsed > 130) ||
+         (isRunout && (scene.outcome.runs || 0) % 2 === 1 && outcomeOt >= 0.72));
       drawStumps(c, L.cx - L.pitchHalfFar * 0.18, L.farY + L.batH * 0.02, L.batH * 0.3, stumpsBroken);
       if (stumpsBroken) {
         // Bails flying
@@ -723,12 +825,38 @@
       // Outfielders from the current field preset (projected roughly).
       var preset = GCC.fieldPresetById ? GCC.fieldPresetById(scene.fieldPreset || 'balanced') : null;
       if (preset) {
-        preset.positions.slice(1).forEach(function (pos, i) {
+        var projected = preset.positions.slice(1).map(function (pos) {
           var depth = Math.max(0, Math.min(1, (pos.z + 34) / 84));
-          var fx = L.cx + (pos.x / 68) * L.W * 0.46;
-          var fy = lerp(L.farY - L.batH * 0.2, L.nearY + L.bowlH * 0.1, depth);
-          var fh = L.batH * (0.75 + depth * 0.55);
-          drawFielder(c, fx, fy, fh, bowlingTeam, now, i + 1, scene.celebrate);
+          return {
+            x: L.cx + (pos.x / 68) * L.W * 0.46,
+            y: lerp(L.farY - L.batH * 0.2, L.nearY + L.bowlH * 0.1, depth),
+            h: L.batH * (0.75 + depth * 0.55)
+          };
+        });
+        var controlledIdx = -1;
+        if (scene.fielding && scene.fielding.active) {
+          var sec = scene.outcome && typeof scene.outcome.sector === 'number'
+            ? scene.outcome.sector
+            : scene.shotDirection === 'leg' ? 72 : scene.shotDirection === 'off' ? -52 : 0;
+          var tx = L.cx + Math.sin(sec * Math.PI / 180) * L.W * 0.32;
+          var ty = lerp(L.farY, L.nearY, 0.34);
+          var bestD = 1e18;
+          projected.forEach(function (pf, i) {
+            var d = (pf.x - tx) * (pf.x - tx) + (pf.y - ty) * (pf.y - ty);
+            if (d < bestD) { bestD = d; controlledIdx = i; }
+          });
+        }
+        projected.forEach(function (pf, i) {
+          var fx = pf.x, fy = pf.y, opts = null;
+          if (i === controlledIdx) {
+            fx += clamp(scene.fielding.dx || 0, -1, 1) * L.W * 0.045;
+            fy += clamp(scene.fielding.dz || 0, -1, 1) * L.H * 0.03;
+            opts = {
+              highlight: true, dive: !!scene.fielding.dive,
+              quality: typeof scene.fielding.quality === 'number' ? scene.fielding.quality : 0.5
+            };
+          }
+          drawFielder(c, fx, fy, pf.h, bowlingTeam, now, i + 1, celebrate, opts);
         });
       }
 
@@ -745,6 +873,7 @@
       } else if (scene.phase === 'outcome') {
         batPose.swing = clamp(elapsed / 300 + 0.55, 0, 1);
         if (!scene.shotDirection) batPose.swing = 0;
+        if (scene.interactive) batPose.swing = Math.min(batPose.swing, 0.85);
         batPose.crouch = 0.35;
       }
       var batX = L.cx + L.pitchHalfFar * 0.52 + (scene.creaseX || 0) * L.pitchHalfFar * 2.1;
@@ -756,8 +885,43 @@
       c.restore();
       drawBatsman(c, batX, L.farY, L.batH, battingTeam, batPose);
 
+      // Running / hesitating / run-out partner mid-pitch (v4).
+      if (scene.phase === 'outcome' && scene.outcome &&
+          (scene.interactive || isRunout || scene.runAttempt != null ||
+           (scene.outcome.runs >= 1 && scene.outcome.runs <= 3))) {
+        var rRuns = clamp(scene.outcome.runs || 0, 0, 3);
+        var rTotal;
+        if (scene.interactive) rTotal = Math.floor(rRuns) + 0.5;
+        else if (isRunout) rTotal = rRuns + easeOut(clamp((outcomeOt - 0.14) / 0.58, 0, 1)) * 0.74;
+        else if (scene.runAttempt === false) {
+          var rrp = clamp((outcomeOt - 0.16) / 0.76, 0, 1);
+          rTotal = clamp(rrp / 0.6, 0, 1) * rRuns +
+            (rrp <= 0.6 ? 0 : Math.sin(clamp((rrp - 0.6) / 0.4, 0, 1) * Math.PI) * 0.42);
+        } else rTotal = clamp((outcomeOt - 0.16) / 0.76, 0, 1) * rRuns;
+        var rLeg = Math.floor(Math.min(rTotal, 3.9999));
+        var rFrac = rLeg % 2 === 0 ? rTotal - rLeg : 1 - (rTotal - rLeg);
+        var runnerY = lerp(L.farY, L.nearY, rFrac);
+        var runnerH = lerp(L.batH, L.bowlH * 0.82, rFrac);
+        var runnerX = L.cx - lerp(L.pitchHalfFar, L.pitchHalfNear, rFrac) * 0.55;
+        var bounce = scene.interactive ? Math.abs(Math.sin(now * 0.006)) * runnerH * 0.03 : 0;
+        drawBatsman(c, runnerX, runnerY - bounce, runnerH, battingTeam, {
+          crouch: scene.interactive ? 0.7 : 0.25, tap: now * 0.01,
+          backlift: 0, swing: 0, swingDir: scene.shotDirection
+        });
+        if (isRunout && outcomeOt >= 0.72) {
+          c.save();
+          c.fillStyle = '#ef476f';
+          c.font = '900 ' + Math.round(clamp(L.H * 0.032, 16, 30)) + 'px "Segoe UI", system-ui, sans-serif';
+          c.textAlign = 'center'; c.textBaseline = 'middle';
+          c.fillText('RUN OUT!', runnerX, runnerY - runnerH * 1.18);
+          c.restore();
+        }
+      }
+
       // Near stumps (bowler's end), beside the bowler
-      drawStumps(c, L.cx - L.pitchHalfNear * 0.52, L.nearY + L.bowlH * 0.03, L.bowlH * 0.3, false);
+      var nearBroken = isRunout && (scene.outcome.runs || 0) % 2 === 0 &&
+        outcomeOt >= 0.72 && !scene.interactive;
+      drawStumps(c, L.cx - L.pitchHalfNear * 0.52, L.nearY + L.bowlH * 0.03, L.bowlH * 0.3, nearBroken);
 
       // Bowler pose by phase
       var bowlPose = { runPhase: 0, armAngle: Math.PI * 0.94, lean: 0, crouch: 0.12 };
@@ -780,6 +944,7 @@
       } else if (scene.phase === 'delivery' || scene.phase === 'outcome') {
         var ft = clamp(elapsed / 650, 0, 1);
         bowlPose.armAngle = lerp(Math.PI * 2.0, Math.PI * 2.75, easeOut(ft)); // follow-through across body
+        if (isRunout && outcomeOt >= 0.74) { bowlPose.armAngle = 0.12; bowlPose.lean = 0.1; }
         bowlPose.lean = lerp(0.7, 1.15, easeOut(ft));
         bowlPose.crouch = lerp(0.1, 0.42, easeOut(ft));
         bowlPose.runPhase = Math.PI * 7 + ft * 2.2;
@@ -844,6 +1009,37 @@
           });
         }
         drawBall(c, ball.x, ball.y, ball.r, now * 0.02);
+      }
+
+      // v4 badges: replay letterbox + label, fielding indicator.
+      if (isReplay) {
+        c.save();
+        c.fillStyle = 'rgba(2,4,10,0.88)';
+        c.fillRect(0, 0, W, H * 0.045);
+        c.fillRect(0, H * 0.955, W, H * 0.045);
+        c.fillStyle = 'rgba(16,32,72,0.16)';
+        c.fillRect(0, 0, W, H);
+        var badgeW = clamp(W * 0.3, 150, 240), badgeH = clamp(H * 0.042, 26, 40);
+        roundRectPath(c, 14, H * 0.06, badgeW, badgeH, badgeH / 2);
+        c.fillStyle = 'rgba(5,18,36,0.88)'; c.fill();
+        c.strokeStyle = 'rgba(255,183,3,0.8)'; c.lineWidth = 1.5; c.stroke();
+        if (Math.sin(now * 0.008) > -0.2) circle(c, 14 + badgeH * 0.55, H * 0.06 + badgeH / 2, badgeH * 0.16, '#ef476f');
+        c.fillStyle = '#ffffff';
+        c.font = '800 ' + Math.round(badgeH * 0.46) + 'px "Segoe UI", system-ui, sans-serif';
+        c.textAlign = 'left'; c.textBaseline = 'middle';
+        c.fillText('REPLAY · SLOW-MO', 14 + badgeH * 0.95, H * 0.06 + badgeH / 2 + 1);
+        c.restore();
+      } else if (scene.fielding && scene.fielding.active) {
+        c.save();
+        var fW = clamp(W * 0.34, 170, 260), fH = clamp(H * 0.04, 24, 38);
+        roundRectPath(c, 14, H * 0.06, fW, fH, fH / 2);
+        c.fillStyle = 'rgba(4,40,24,0.85)'; c.fill();
+        c.strokeStyle = 'rgba(46,230,107,0.85)'; c.lineWidth = 1.5; c.stroke();
+        c.fillStyle = '#eafff2';
+        c.font = '800 ' + Math.round(fH * 0.46) + 'px "Segoe UI", system-ui, sans-serif';
+        c.textAlign = 'left'; c.textBaseline = 'middle';
+        c.fillText(scene.fielding.dive ? 'DIVING!' : 'FIELDING — YOUR MAN', 14 + fH * 0.5, H * 0.06 + fH / 2 + 1);
+        c.restore();
       }
 
       // Gentle vignette for a broadcast feel

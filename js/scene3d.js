@@ -1,8 +1,10 @@
-/* Gully Cricket Clash — scene3d.js (v2)
-   Real-time 3D broadcast scene built with Three.js: perspective stadium,
-   jointed procedural players (run-up, delivery stride, shot swings,
-   keeper takes, fielder chases, running between wickets), a damped
-   broadcast camera that tracks the ball, and outcome-consistent ball
+/* Gully Cricket Clash — scene3d.js (v4)
+   Real-time 3D night-broadcast scene built with Three.js: perspective
+   stadium, jointed procedural players (run-up, delivery stride, shot
+   swings, keeper takes, fielder chases, running between wickets),
+   slow-motion replays from a different camera, player-controlled
+   fielding with dives, manual running / run-outs, a damped broadcast
+   camera that tracks the ball, and outcome-consistent ball
    trajectories. THREE is injected by the loader (render3d.js) so this
    module can also be constructed in Node tests with a stub renderer.
    Coordinate system: pitch along Z, striker at z=-9.2 facing +Z toward
@@ -48,24 +50,60 @@ export function createScene3D(THREE, canvas, opts) {
   }
 
   var scene = new THREE.Scene();
-  scene.fog = new THREE.Fog(0x27355c, 105, 260);
+  scene.fog = new THREE.Fog(0x1d2c50, 95, 250);
   var camera = new THREE.PerspectiveCamera(47, 1.6, 0.1, 500);
   camera.position.set(2.4, 8, 29);
+  scene.add(camera); // so replay letterbox bars can ride the camera
 
-  var hemi = new THREE.HemisphereLight(0xbcd3ff, 0x2c5a34, 0.95);
+  /* Night-match lighting rig: warm floodlight key (the only shadow
+     caster), cool fill from the far stands, a rim light so players
+     separate from the dark crowd, and a warm spot pool on the pitch.
+     Replay mode lerps these toward a cooler, dimmer telephoto look. */
+  var hemi = new THREE.HemisphereLight(0xa9c4f2, 0x21492c, 0.78);
   scene.add(hemi);
-  var sun = new THREE.DirectionalLight(0xffe3b3, 2.0);
-  sun.position.set(34, 46, 24);
+  var sun = new THREE.DirectionalLight(0xffe0ae, 2.25);
+  sun.position.set(36, 48, 26);
   sun.castShadow = true;
   sun.shadow.mapSize.set(1024, 1024);
-  sun.shadow.camera.left = -34; sun.shadow.camera.right = 34;
-  sun.shadow.camera.top = 34; sun.shadow.camera.bottom = -34;
-  sun.shadow.camera.near = 8; sun.shadow.camera.far = 130;
-  sun.shadow.bias = -0.0006;
+  sun.shadow.camera.left = -36; sun.shadow.camera.right = 36;
+  sun.shadow.camera.top = 36; sun.shadow.camera.bottom = -36;
+  sun.shadow.camera.near = 10; sun.shadow.camera.far = 140;
+  sun.shadow.bias = -0.0004;
+  if ('normalBias' in sun.shadow) sun.shadow.normalBias = 0.025;
+  if ('radius' in sun.shadow) sun.shadow.radius = 2.2;
   scene.add(sun);
-  var fill = new THREE.DirectionalLight(0x9fc0ff, 0.5);
-  fill.position.set(-30, 26, -34);
+  var fill = new THREE.DirectionalLight(0x8fb4e8, 0.52);
+  fill.position.set(-32, 28, -36);
   scene.add(fill);
+  var rim = new THREE.DirectionalLight(0xcfe0ff, 0.85);
+  rim.position.set(-14, 22, -52);
+  scene.add(rim);
+  var pitchLight = new THREE.SpotLight(0xffd9a0, 260, 95, 0.62, 0.65, 1.6);
+  pitchLight.position.set(10, 42, 14);
+  pitchLight.target.position.set(0, 0, -2);
+  scene.add(pitchLight);
+  scene.add(pitchLight.target);
+  var LIGHT_BASE = {
+    hemi: hemi.intensity, sun: sun.intensity, fill: fill.intensity,
+    rim: rim.intensity, pitch: pitchLight.intensity,
+    fogNear: scene.fog.near, fogFar: scene.fog.far,
+    exposure: renderer.toneMappingExposure || 1.12
+  };
+  var fogBaseColor = new THREE.Color(0x1d2c50);
+  var fogReplayColor = new THREE.Color(0x101c38);
+  // Replay letterbox bars (cheap broadcast treatment, no post chain).
+  var letterboxMat = new THREE.MeshBasicMaterial({
+    color: 0x02040a, transparent: true, opacity: 0, depthTest: false, depthWrite: false
+  });
+  var letterboxTop = new THREE.Mesh(new THREE.PlaneGeometry(4, 0.16), letterboxMat);
+  var letterboxBottom = new THREE.Mesh(new THREE.PlaneGeometry(4, 0.16), letterboxMat);
+  letterboxTop.position.set(0, 0.62, -1.15);
+  letterboxBottom.position.set(0, -0.62, -1.15);
+  letterboxTop.renderOrder = 999;
+  letterboxBottom.renderOrder = 999;
+  letterboxTop.visible = letterboxBottom.visible = false;
+  camera.add(letterboxTop);
+  camera.add(letterboxBottom);
 
   /* ---------------- procedural canvas textures ---------------- */
   function canvasTexture(w, h, draw) {
@@ -99,10 +137,30 @@ export function createScene3D(THREE, canvas, opts) {
       c.fillStyle = (Math.floor(r / 42) % 2) ? 'rgba(255,255,255,0.07)' : 'rgba(0,60,20,0.10)';
       c.fill();
     }
-    for (var i = 0; i < 9000; i++) {
-      c.fillStyle = 'rgba(' + (20 + rnd() * 60) + ',' + (110 + rnd() * 70) + ',' + (30 + rnd() * 40) + ',0.35)';
+    // Chequerboard mowing on top of the rings (broadcast outfield).
+    for (var gx = 0; gx < 8; gx++) for (var gy = 0; gy < 8; gy++) {
+      if ((gx + gy) % 2) continue;
+      c.fillStyle = 'rgba(255,255,240,0.045)';
+      c.fillRect(gx * 128, gy * 128, 128, 128);
+    }
+    for (var i = 0; i < 14000; i++) {
+      c.fillStyle = 'rgba(' + (16 + rnd() * 64) + ',' + (104 + rnd() * 82) + ',' + (26 + rnd() * 44) + ',0.38)';
       c.fillRect(rnd() * w, rnd() * h, 2.2, 3.5);
     }
+    // Worn patches where fielders stand + a darker, cooler rim so the
+    // floodlit middle pops against the night stands.
+    for (var wp = 0; wp < 26; wp++) {
+      var wa = rnd() * Math.PI * 2, wr = 150 + rnd() * 320;
+      var wg = c.createRadialGradient(512 + Math.cos(wa) * wr, 512 + Math.sin(wa) * wr, 2,
+        512 + Math.cos(wa) * wr, 512 + Math.sin(wa) * wr, 26 + rnd() * 40);
+      wg.addColorStop(0, 'rgba(176,158,96,0.20)');
+      wg.addColorStop(1, 'rgba(176,158,96,0)');
+      c.fillStyle = wg; c.fillRect(0, 0, w, h);
+    }
+    var rimG = c.createRadialGradient(512, 512, 330, 512, 512, 540);
+    rimG.addColorStop(0, 'rgba(6,26,40,0)');
+    rimG.addColorStop(1, 'rgba(6,26,40,0.42)');
+    c.fillStyle = rimG; c.fillRect(0, 0, w, h);
     // Worn square in the middle.
     c.fillStyle = 'rgba(190,170,110,0.55)';
     c.fillRect(512 - 74, 512 - 190, 148, 380);
@@ -114,10 +172,33 @@ export function createScene3D(THREE, canvas, opts) {
     var g = c.createLinearGradient(0, 0, 0, h);
     g.addColorStop(0, '#d9ba7c'); g.addColorStop(0.5, '#e8cd92'); g.addColorStop(1, '#d3af6d');
     c.fillStyle = g; c.fillRect(0, 0, w, h);
-    for (var i = 0; i < 2600; i++) {
+    for (var i = 0; i < 4200; i++) {
       c.fillStyle = 'rgba(150,115,55,' + (0.08 + rnd() * 0.16) + ')';
       c.fillRect(rnd() * w, rnd() * h, 2, 2);
     }
+    // Dry cracks spidering across the surface.
+    c.strokeStyle = 'rgba(122,92,44,0.5)';
+    for (var cr = 0; cr < 46; cr++) {
+      var cx0 = rnd() * w, cy0 = rnd() * h;
+      c.lineWidth = 0.8 + rnd() * 0.9;
+      c.beginPath(); c.moveTo(cx0, cy0);
+      var seg = 3 + Math.floor(rnd() * 4);
+      for (var sg = 0; sg < seg; sg++) {
+        cx0 += (rnd() - 0.5) * 44; cy0 += (rnd() - 0.5) * 60;
+        c.lineTo(cx0, cy0);
+      }
+      c.stroke();
+    }
+    // Bowler footmarks / rough outside the creases at both ends.
+    [0.14, 0.86].forEach(function (v) {
+      for (var fm = 0; fm < 90; fm++) {
+        c.fillStyle = 'rgba(140,105,52,' + (0.18 + rnd() * 0.3) + ')';
+        c.beginPath();
+        c.ellipse(w * (0.16 + rnd() * 0.68), h * v + (rnd() - 0.5) * h * 0.07,
+          3 + rnd() * 6, 1.6 + rnd() * 3, rnd() * 3, 0, Math.PI * 2);
+        c.fill();
+      }
+    });
     // Worn patches at both ends + footmarks.
     [[0.5, 0.1], [0.5, 0.9], [0.38, 0.82], [0.62, 0.18]].forEach(function (p) {
       var rg = c.createRadialGradient(w * p[0], h * p[1], 4, w * p[0], h * p[1], w * 0.34);
@@ -147,12 +228,25 @@ export function createScene3D(THREE, canvas, opts) {
       var y0 = tier * (h / 3);
       c.fillStyle = tier % 2 ? '#22355c' : '#1a2a4c';
       c.fillRect(0, y0, w, h / 3);
-      for (var i = 0; i < 2600; i++) {
+      // Seat rows give the tier depth behind the heads.
+      for (var row = 0; row < 7; row++) {
+        c.fillStyle = row % 2 ? 'rgba(0,0,0,0.20)' : 'rgba(255,255,255,0.05)';
+        c.fillRect(0, y0 + row * (h / 21), w, h / 42);
+      }
+      for (var i = 0; i < 3400; i++) {
         c.fillStyle = palette[Math.floor(rnd() * palette.length)];
-        c.globalAlpha = 0.55 + rnd() * 0.45;
+        c.globalAlpha = 0.5 + rnd() * 0.5;
+        var hx = rnd() * w, hy = y0 + 6 + rnd() * (h / 3 - 12);
         c.beginPath();
-        c.arc(rnd() * w, y0 + 6 + rnd() * (h / 3 - 12), 1.6 + rnd() * 1.8, 0, Math.PI * 2);
+        c.arc(hx, hy, 1.6 + rnd() * 1.8, 0, Math.PI * 2);
         c.fill();
+        c.fillRect(hx - 2.2, hy + 2, 4.4, 4.5); // shoulders under the head
+      }
+      // A few home-made banners strung across the tier.
+      for (var bn = 0; bn < 3; bn++) {
+        c.globalAlpha = 0.9;
+        c.fillStyle = palette[Math.floor(rnd() * palette.length)];
+        c.fillRect(rnd() * w * 0.85, y0 + 8 + rnd() * (h / 3 - 30), 70 + rnd() * 90, 13);
       }
       c.globalAlpha = 1;
       c.fillStyle = 'rgba(255,255,255,0.28)';
@@ -178,9 +272,47 @@ export function createScene3D(THREE, canvas, opts) {
     g.addColorStop(1, 'rgba(255,240,190,0)');
     c.fillStyle = g; c.fillRect(0, 0, w, h);
   });
+  // Willow grain for bat blades.
+  var batWoodTex = canvasTexture(128, 256, function (c, w, h) {
+    var rnd = seededRandom(31);
+    var g = c.createLinearGradient(0, 0, w, 0);
+    g.addColorStop(0, '#d9b878'); g.addColorStop(0.5, '#eed49c'); g.addColorStop(1, '#c8a45c');
+    c.fillStyle = g; c.fillRect(0, 0, w, h);
+    for (var i = 0; i < 34; i++) {
+      c.strokeStyle = 'rgba(146,108,52,' + (0.16 + rnd() * 0.3) + ')';
+      c.lineWidth = 0.8 + rnd() * 1.6;
+      var x = 6 + rnd() * (w - 12);
+      c.beginPath(); c.moveTo(x, 0);
+      c.bezierCurveTo(x + (rnd() - 0.5) * 9, h * 0.33, x + (rnd() - 0.5) * 9, h * 0.66, x, h);
+      c.stroke();
+    }
+    // Red-ball marks near the toe.
+    for (var m = 0; m < 7; m++) {
+      c.fillStyle = 'rgba(150,40,30,0.28)';
+      c.beginPath(); c.arc(w * (0.25 + rnd() * 0.5), h * (0.72 + rnd() * 0.24), 3 + rnd() * 5, 0, Math.PI * 2); c.fill();
+    }
+  });
+  // Leather + stitched seam for the ball.
+  var ballTex = canvasTexture(256, 128, function (c, w, h) {
+    var rnd = seededRandom(47);
+    var g = c.createLinearGradient(0, 0, 0, h);
+    g.addColorStop(0, '#c93424'); g.addColorStop(0.5, '#a92418'); g.addColorStop(1, '#8c1d12');
+    c.fillStyle = g; c.fillRect(0, 0, w, h);
+    for (var i = 0; i < 1600; i++) {
+      c.fillStyle = 'rgba(60,8,4,' + (0.05 + rnd() * 0.12) + ')';
+      c.fillRect(rnd() * w, rnd() * h, 1.6, 1.6);
+    }
+    [0.25, 0.75].forEach(function (u) {
+      c.strokeStyle = 'rgba(255,244,220,0.95)';
+      c.lineWidth = 3; c.setLineDash([7, 5]);
+      c.beginPath(); c.moveTo(w * u, 0); c.lineTo(w * u, h); c.stroke();
+      c.setLineDash([]);
+    });
+  });
 
   /* ---------------- stadium ---------------- */
   var BOUNDARY_X = 60, BOUNDARY_Z = 66;
+  var boardMats = [], towerGlows = [], ledMat = null, screenGlow = null;
   (function buildStadium() {
     // Dusk sky dome.
     var skyMat = new THREE.ShaderMaterial({
@@ -241,6 +373,36 @@ export function createScene3D(THREE, canvas, opts) {
       new THREE.MeshStandardMaterial({ color: 0xf5f5f5, roughness: 0.7 })
     );
     scene.add(rope);
+    // Boundary padding segments (one instanced draw) in team-neutral
+    // broadcast colours, just inside the rope.
+    var padCount = 56;
+    var padMesh = new THREE.InstancedMesh(
+      new THREE.BoxGeometry(5.4, 0.42, 0.55),
+      new THREE.MeshStandardMaterial({ roughness: 0.85 }), padCount);
+    var padColors = [0x14467c, 0xe8edf4, 0x0d6e5f, 0xe8edf4];
+    var padMatrix = new THREE.Matrix4(), padQuat = new THREE.Quaternion(),
+      padEuler = new THREE.Euler(), padScale = V3(1, 1, 1), padPos = V3(), padCol = new THREE.Color();
+    for (var pi = 0; pi < padCount; pi++) {
+      var pa = (pi / padCount) * Math.PI * 2;
+      padPos.set(Math.cos(pa) * (BOUNDARY_X + 1.1), 0.21, Math.sin(pa) * (BOUNDARY_Z + 1.1));
+      padEuler.set(0, -pa + Math.PI / 2, 0);
+      padQuat.setFromEuler(padEuler);
+      padMatrix.compose(padPos, padQuat, padScale);
+      padMesh.setMatrixAt(pi, padMatrix);
+      padMesh.setColorAt(pi, padCol.setHex(padColors[pi % padColors.length]));
+    }
+    if (padMesh.instanceMatrix) padMesh.instanceMatrix.needsUpdate = true;
+    if (padMesh.instanceColor) padMesh.instanceColor.needsUpdate = true;
+    scene.add(padMesh);
+    // LED ribbon ring behind the boards; emissive pulse in draw().
+    ledMat = new THREE.MeshStandardMaterial({
+      color: 0x0a1830, emissive: 0x2e7fd9, emissiveIntensity: 0.8, roughness: 0.6
+    });
+    var ledRing = new THREE.Mesh(new THREE.TorusGeometry(65, 0.09, 6, 96), ledMat);
+    ledRing.rotation.x = Math.PI / 2;
+    ledRing.scale.set((BOUNDARY_X + 5.2) / 65, (BOUNDARY_Z + 5.2) / 65, 1);
+    ledRing.position.y = 1.35;
+    scene.add(ledRing);
 
     // Ad boards around the boundary.
     var boards = [
@@ -252,22 +414,39 @@ export function createScene3D(THREE, canvas, opts) {
     for (var b = 0; b < 30; b++) {
       var ang = (b / 30) * Math.PI * 2;
       var spec = boards[b % boards.length];
-      var board = new THREE.Mesh(boardGeo, new THREE.MeshStandardMaterial({
-        map: boardTexture(spec[0], spec[1], spec[2]), roughness: 0.85
-      }));
+      var bTex = boardTexture(spec[0], spec[1], spec[2]);
+      // LED boards: self-lit, gentle emissive chase animated in draw().
+      var bMat = new THREE.MeshStandardMaterial({
+        map: bTex, emissive: 0xffffff, emissiveMap: bTex, emissiveIntensity: 0.38, roughness: 0.7
+      });
+      boardMats.push(bMat);
+      var board = new THREE.Mesh(boardGeo, bMat);
       board.position.set(Math.cos(ang) * (BOUNDARY_X + 3.2), 0.55, Math.sin(ang) * (BOUNDARY_Z + 3.2));
       board.lookAt(0, 0.55, 0);
       scene.add(board);
     }
 
-    // Sightscreens at both ends.
+    // Sightscreens at both ends: slatted face + dark frame + wheels.
+    var slatTex = canvasTexture(256, 128, function (c, w, h) {
+      c.fillStyle = '#eef1f4'; c.fillRect(0, 0, w, h);
+      for (var y = 0; y < h; y += 10) {
+        c.fillStyle = 'rgba(90,105,125,0.35)'; c.fillRect(0, y, w, 2);
+        c.fillStyle = 'rgba(255,255,255,0.7)'; c.fillRect(0, y + 2, w, 2);
+      }
+    });
     [-1, 1].forEach(function (s) {
       var screen = new THREE.Mesh(
         new THREE.BoxGeometry(15, 6.5, 0.4),
-        new THREE.MeshStandardMaterial({ color: 0xf2f4f6, roughness: 0.9 })
+        new THREE.MeshStandardMaterial({ map: slatTex, roughness: 0.9 })
       );
-      screen.position.set(0, 3.25, s * (BOUNDARY_Z + 7));
+      screen.position.set(0, 3.45, s * (BOUNDARY_Z + 7));
       scene.add(screen);
+      var frameMat = new THREE.MeshStandardMaterial({ color: 0x22314d, roughness: 0.8 });
+      [[0, 6.85, 15.4, 0.35], [0, 0.12, 15.4, 0.3]].forEach(function (f) {
+        var bar = new THREE.Mesh(new THREE.BoxGeometry(f[2], f[3], 0.5), frameMat);
+        bar.position.set(f[0], f[1], s * (BOUNDARY_Z + 7));
+        scene.add(bar);
+      });
     });
 
     // Tiered stands: three stepped rings with crowd texture.
@@ -321,9 +500,24 @@ export function createScene3D(THREE, canvas, opts) {
       glow.scale.set(24, 24, 1);
       glow.position.y = 30.5;
       tower.add(glow);
+      towerGlows.push(glow);
       tower.position.set(pos[0], 0, pos[1]);
       tower.lookAt(0, 0, 0);
       scene.add(tower);
+      // Cheap volumetric-feel light cone from the head toward the
+      // middle: additive, very faint, no depth write.
+      var coneLen = Math.hypot(pos[0], pos[1], 30);
+      var cone = new THREE.Mesh(
+        new THREE.ConeGeometry(17, coneLen, 20, 1, true),
+        new THREE.MeshBasicMaterial({
+          color: 0xffe9bb, transparent: true, opacity: 0.045,
+          blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, fog: false
+        })
+      );
+      cone.position.set(pos[0] / 2, 15.5, pos[1] / 2);
+      cone.quaternion.setFromUnitVectors(
+        V3(0, 1, 0), V3(pos[0], 30.5, pos[1]).normalize());
+      scene.add(cone);
     });
   })();
 
@@ -371,12 +565,25 @@ export function createScene3D(THREE, canvas, opts) {
       screenTex = new THREE.CanvasTexture(screenCanvas);
       if (THREE.SRGBColorSpace) screenTex.colorSpace = THREE.SRGBColorSpace;
     } catch (e) { screenTex = boardTexture('GULLY CLASH', '#051224', '#ffb703'); }
+    var frame = new THREE.Mesh(
+      new THREE.BoxGeometry(22.2, 9, 0.5),
+      new THREE.MeshStandardMaterial({ color: 0x16263f, roughness: 0.75, metalness: 0.25 })
+    );
+    frame.position.set(0, 17.5, -97.4);
+    scene.add(frame);
     var screen = new THREE.Mesh(
       new THREE.BoxGeometry(21, 7.8, 0.6),
-      new THREE.MeshStandardMaterial({ map: screenTex, emissive: 0xffffff, emissiveMap: screenTex, emissiveIntensity: 0.55 })
+      new THREE.MeshStandardMaterial({ map: screenTex, emissive: 0xffffff, emissiveMap: screenTex, emissiveIntensity: 0.7 })
     );
     screen.position.set(0, 17.5, -97);
     scene.add(screen);
+    screenGlow = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: glowTex, color: 0xffc966, transparent: true, opacity: 0.22,
+      blending: THREE.AdditiveBlending, depthWrite: false
+    }));
+    screenGlow.scale.set(34, 15, 1);
+    screenGlow.position.set(0, 17.5, -95.5);
+    scene.add(screenGlow);
   })();
   function updateScreen(text, sub) {
     var key = text + '|' + (sub || '');
@@ -424,12 +631,15 @@ export function createScene3D(THREE, canvas, opts) {
     opts = opts || {};
     var root = new THREE.Group();
     var mats = {
-      jersey: stdMat(0x1b62c4), pants: stdMat(0x0f3f80), trim: stdMat(0xff9933),
-      helmet: stdMat(0x0f3f80, 0.45), skin: stdMat(opts.skin || SKIN_TONES[1], 0.65),
-      hair: stdMat(0x1d130c, 0.9), pad: stdMat(0xf3eedd, 0.9),
-      glove: stdMat(0xf7f4ea, 0.85), shoe: stdMat(0xf2f2f2, 0.6),
-      batWood: stdMat(0xe6c98c, 0.75), batGrip: stdMat(0x2b2b2b, 0.9)
+      jersey: stdMat(0x1b62c4, 0.72), pants: stdMat(0x0f3f80, 0.88), trim: stdMat(0xff9933, 0.65),
+      helmet: stdMat(0x0f3f80, 0.34), skin: stdMat(opts.skin || SKIN_TONES[1], 0.58),
+      hair: stdMat(0x1d130c, 0.92), pad: stdMat(0xf3eedd, 0.92),
+      glove: stdMat(0xf7f4ea, 0.82), shoe: stdMat(0xf4f6f8, 0.5),
+      batWood: new THREE.MeshStandardMaterial({ map: batWoodTex, roughness: 0.68 }),
+      batGrip: stdMat(0x24262b, 0.95)
     };
+    mats.helmet.metalness = 0.12;
+    mats.trim.emissive = new THREE.Color(0x201104);
     function mesh(geo, mat, parent) {
       var m = new THREE.Mesh(geo, mat);
       m.castShadow = true;
@@ -449,6 +659,14 @@ export function createScene3D(THREE, canvas, opts) {
     stripe.rotation.x = Math.PI / 2;
     stripe.position.y = 0.1;
     stripe.scale.set(1.1, 0.8, 1);
+    // Collar + chest V panel in trim so kits read at broadcast distance.
+    var collar = mesh(new THREE.TorusGeometry(0.105, 0.03, 8, 20), mats.trim, torso);
+    collar.rotation.x = Math.PI / 2 - 0.25;
+    collar.position.set(0, 0.585, 0.015);
+    var chestPanel = mesh(new THREE.CapsuleGeometry(0.055, 0.2, 4, 10), mats.trim, torso);
+    chestPanel.position.set(0, 0.38, 0.155);
+    chestPanel.rotation.x = 0.16;
+    chestPanel.scale.set(1.5, 1, 0.45);
     // Back number.
     var numberTex = null;
     try {
@@ -501,6 +719,15 @@ export function createScene3D(THREE, canvas, opts) {
         hbar.position.set(0, gy, 0.14);
         hbar.rotation.z = Math.PI / 2;
       });
+      // Ear guards + chin strap.
+      [-1, 1].forEach(function (side) {
+        var ear = mesh(new THREE.SphereGeometry(0.055, 12, 10), mats.helmet, head);
+        ear.position.set(side * 0.125, 0.03, 0.01);
+        ear.scale.set(0.45, 1.15, 1);
+      });
+      var strap = mesh(new THREE.TorusGeometry(0.115, 0.012, 6, 20), mats.batGrip, head);
+      strap.position.set(0, 0.015, 0.02);
+      strap.rotation.x = Math.PI / 2 - 0.35;
     } else if (opts.cap) {
       var capDome = mesh(new THREE.SphereGeometry(0.138, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.52), mats.jersey, head);
       capDome.position.y = 0.12;
@@ -522,12 +749,34 @@ export function createScene3D(THREE, canvas, opts) {
       shinL: mesh(GEO.shin, mats.pants), shinR: mesh(GEO.shin, mats.pants),
       shoeL: mesh(GEO.shoe, mats.shoe), shoeR: mesh(GEO.shoe, mats.shoe)
     };
-    if (opts.gloves) { parts.handL.scale.set(1, 1.25, 1.15); parts.handR.scale.set(1, 1.25, 1.15); }
+    if (opts.gloves) {
+      parts.handL.scale.set(1, 1.25, 1.15); parts.handR.scale.set(1, 1.25, 1.15);
+      // Thumb + padded cuff on each glove (children ride the IK hand).
+      [parts.handL, parts.handR].forEach(function (hand, hi) {
+        var thumb = mesh(new THREE.SphereGeometry(0.038, 10, 8), mats.glove, hand);
+        thumb.position.set(hi === 0 ? 0.075 : -0.075, -0.02, 0.045);
+        thumb.scale.set(0.8, 1.3, 0.9);
+        var cuff = mesh(new THREE.CylinderGeometry(0.062, 0.07, 0.07, 12), mats.trim, hand);
+        cuff.position.y = 0.085;
+      });
+    }
     var pads = null;
     if (opts.pads) {
       pads = { L: mesh(GEO.pad, mats.pad), R: mesh(GEO.pad, mats.pad) };
       pads.L.scale.set(1.05, 1, 0.72);
       pads.R.scale.set(1.05, 1, 0.72);
+      // Pad straps + knee roll.
+      [pads.L, pads.R].forEach(function (pad) {
+        [-0.1, 0.14].forEach(function (sy) {
+          var strap = mesh(new THREE.TorusGeometry(0.098, 0.014, 6, 18), mats.trim, pad);
+          strap.rotation.x = Math.PI / 2;
+          strap.position.y = sy;
+          strap.scale.set(1, 0.72, 1);
+        });
+        var knee = mesh(new THREE.SphereGeometry(0.085, 12, 10), mats.pad, pad);
+        knee.position.set(0, 0.24, 0.045);
+        knee.scale.set(1.05, 0.75, 0.65);
+      });
     }
     // Bat (only shown for batsmen; posed separately from the hands).
     var bat = new THREE.Group();
@@ -536,8 +785,16 @@ export function createScene3D(THREE, canvas, opts) {
     blade.scale.set(1, 1, 0.42);
     var sticker = mesh(new THREE.BoxGeometry(0.07, 0.3, 0.052), mats.trim, bat);
     sticker.position.set(0, -0.42, 0.004);
+    var toeGuard = mesh(new THREE.CapsuleGeometry(0.06, 0.05, 4, 10), mats.batGrip, bat);
+    toeGuard.position.y = -0.7;
+    toeGuard.scale.set(1, 1, 0.45);
     var handle = mesh(new THREE.CylinderGeometry(0.02, 0.022, 0.3, 10), mats.batGrip, bat);
     handle.position.y = -0.02;
+    [-0.02].forEach(function (gy) { // grip ring
+      var ring = mesh(new THREE.TorusGeometry(0.022, 0.005, 6, 14), mats.trim, bat);
+      ring.rotation.x = Math.PI / 2;
+      ring.position.y = gy;
+    });
     bat.visible = !!opts.bat;
     root.add(bat);
 
@@ -611,6 +868,7 @@ export function createScene3D(THREE, canvas, opts) {
     return out;
   }
   var jointTmp = V3(), shoulderTmp = V3(), hipTmp = V3();
+  var eulerTmp = new THREE.Euler(); // reused: no per-frame allocation
 
   function applyPose(player, pose) {
     var p = player.parts;
@@ -621,7 +879,8 @@ export function createScene3D(THREE, canvas, opts) {
     [-1, 1].forEach(function (side) {
       var isL = side < 0;
       shoulderTmp.set(side * 0.24, 0.52, 0);
-      shoulderTmp.applyEuler(new THREE.Euler(pose.lean, pose.twist, 0));
+      eulerTmp.set(pose.lean, pose.twist, 0);
+      shoulderTmp.applyEuler(eulerTmp);
       shoulderTmp.y += pose.hipY;
       var hand = isL ? pose.handL : pose.handR;
       tmpE.set(side * 0.7, -0.35, -0.75); // elbow pole: out, down, back
@@ -726,47 +985,70 @@ export function createScene3D(THREE, canvas, opts) {
   var ball = (function buildBall() {
     var group = new THREE.Group();
     var body = new THREE.Mesh(
-      new THREE.SphereGeometry(0.052, 20, 16),
-      new THREE.MeshStandardMaterial({ color: 0xb52a1e, roughness: 0.42 })
+      new THREE.SphereGeometry(0.054, 24, 18),
+      new THREE.MeshStandardMaterial({ map: ballTex, roughness: 0.36 })
     );
     body.castShadow = true;
     group.add(body);
-    var seamMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.6 });
+    var seamMat = new THREE.MeshStandardMaterial({ color: 0xfff4dc, roughness: 0.55 });
     [0, Math.PI / 2].forEach(function (rot) {
-      var seam = new THREE.Mesh(new THREE.TorusGeometry(0.05, 0.0045, 6, 32), seamMat);
+      var seam = new THREE.Mesh(new THREE.TorusGeometry(0.052, 0.0038, 6, 36), seamMat);
       seam.rotation.y = rot;
       group.add(seam);
     });
     scene.add(group);
     return group;
   })();
-  // Ball trail (fading line of recent positions).
-  var TRAIL_N = 22;
+  // Soft contact shadow blob: tracks the ball on the turf, shrinking
+  // and fading with height (accurate enough to judge a catch/drop).
+  var ballShadow = new THREE.Mesh(
+    new THREE.CircleGeometry(0.16, 24),
+    new THREE.MeshBasicMaterial({ color: 0x06280f, transparent: true, opacity: 0.4, depthWrite: false })
+  );
+  ballShadow.rotation.x = -Math.PI / 2;
+  ballShadow.position.y = 0.035;
+  scene.add(ballShadow);
+  // Ball trail (fading line of recent positions, preallocated ring).
+  var TRAIL_N = 26;
   var trailPositions = new Float32Array(TRAIL_N * 3);
+  var trailColors = new Float32Array(TRAIL_N * 3);
+  for (var tc = 0; tc < TRAIL_N; tc++) {
+    var tf = tc / (TRAIL_N - 1);
+    trailColors[tc * 3] = 0.25 + tf * 0.75;
+    trailColors[tc * 3 + 1] = 0.08 + tf * 0.3;
+    trailColors[tc * 3 + 2] = 0.06 + tf * 0.22;
+  }
   var trailGeo = new THREE.BufferGeometry();
   trailGeo.setAttribute('position', new THREE.BufferAttribute(trailPositions, 3));
+  trailGeo.setAttribute('color', new THREE.BufferAttribute(trailColors, 3));
   var trail = new THREE.Line(trailGeo, new THREE.LineBasicMaterial({
-    color: 0xff8a75, transparent: true, opacity: 0.55
+    vertexColors: true, transparent: true, opacity: 0.6
   }));
   trail.frustumCulled = false;
   scene.add(trail);
-  var trailHistory = [];
+  var trailRing = new Float32Array(TRAIL_N * 3);
+  var trailHead = 0, trailCount = 0;
+  function clearTrail() { trailHead = 0; trailCount = 0; trail.visible = false; }
   function updateTrail(pos, active) {
     if (active) {
-      trailHistory.push(pos.x, pos.y, pos.z);
-      while (trailHistory.length > TRAIL_N * 3) trailHistory.splice(0, 3);
-    } else if (trailHistory.length) {
-      trailHistory.splice(0, 3);
+      trailRing[trailHead * 3] = pos.x;
+      trailRing[trailHead * 3 + 1] = pos.y;
+      trailRing[trailHead * 3 + 2] = pos.z;
+      trailHead = (trailHead + 1) % TRAIL_N;
+      if (trailCount < TRAIL_N) trailCount++;
+    } else if (trailCount > 0) {
+      trailCount--;
     }
-    var n = trailHistory.length / 3;
     for (var i = 0; i < TRAIL_N; i++) {
-      var src = Math.max(0, n - TRAIL_N + i);
-      trailPositions[i * 3] = n ? trailHistory[src * 3] : pos.x;
-      trailPositions[i * 3 + 1] = n ? trailHistory[src * 3 + 1] : pos.y;
-      trailPositions[i * 3 + 2] = n ? trailHistory[src * 3 + 2] : pos.z;
+      var back = Math.min(i, Math.max(0, trailCount - 1));
+      var src = ((trailHead - 1 - back) % TRAIL_N + TRAIL_N) % TRAIL_N;
+      var dst = TRAIL_N - 1 - i;
+      trailPositions[dst * 3] = trailCount ? trailRing[src * 3] : pos.x;
+      trailPositions[dst * 3 + 1] = trailCount ? trailRing[src * 3 + 1] : pos.y;
+      trailPositions[dst * 3 + 2] = trailCount ? trailRing[src * 3 + 2] : pos.z;
     }
     trailGeo.attributes.position.needsUpdate = true;
-    trail.visible = n > 2;
+    trail.visible = trailCount > 2;
   }
 
   // Landing marker + timing ring.
@@ -817,6 +1099,26 @@ export function createScene3D(THREE, canvas, opts) {
   guardMarker.rotation.x = -Math.PI / 2;
   guardMarker.position.set(0.58, 0.045, -9.15);
   scene.add(guardMarker);
+  // Highlight ring under the player-controlled fielder (v4 fielding).
+  var fieldingRing = new THREE.Group();
+  var fieldingRingMesh = new THREE.Mesh(
+    new THREE.RingGeometry(0.52, 0.68, 40),
+    new THREE.MeshBasicMaterial({ color: 0x2ee66b, transparent: true, opacity: 0.95, side: THREE.DoubleSide, depthWrite: false })
+  );
+  fieldingRingMesh.rotation.x = -Math.PI / 2;
+  fieldingRing.add(fieldingRingMesh);
+  var fieldingBeam = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.09, 0.3, 2.6, 12, 1, true),
+    new THREE.MeshBasicMaterial({
+      color: 0x2ee66b, transparent: true, opacity: 0.16,
+      blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide
+    })
+  );
+  fieldingBeam.position.y = 1.3;
+  fieldingRing.add(fieldingBeam);
+  fieldingRing.position.y = 0.05;
+  fieldingRing.visible = false;
+  scene.add(fieldingRing);
 
   /* ---------------- cast & field positions ---------------- */
   var POS = {
@@ -898,8 +1200,12 @@ export function createScene3D(THREE, canvas, opts) {
   }
 
   /* ---------------- delivery & outcome geometry ---------------- */
+  var deliveryCache = { key: '', pts: null };
   function deliveryPoints(delivery) {
     var d = delivery || { line: 0, length: 'good', type: 'fast' };
+    // Cached: called several times per frame; callers only read it.
+    var cacheKey = [d.aimX, d.aimY, d.line, d.length, d.type].join('|');
+    if (deliveryCache.pts && deliveryCache.key === cacheKey) return deliveryCache.pts;
     var aimX = typeof d.aimX === 'number' ? d.aimX : (d.line || 0) * 0.27;
     var aimY = typeof d.aimY === 'number' ? d.aimY
       : d.length === 'yorker' ? 0.05 : d.length === 'full' ? 0.27
@@ -910,13 +1216,19 @@ export function createScene3D(THREE, canvas, opts) {
       : aimY < 0.38 ? 0.42
       : aimY < 0.68 ? (d.type === 'spin' ? 0.68 : 0.78)
       : 1.22;
-    return {
+    deliveryCache.key = cacheKey;
+    deliveryCache.pts = {
       release: V3(-0.38, 2.14, 9.3),
       bounce: V3(aimX, 0.055, bounceZ),
       contact: V3(aimX * 1.04, contactY, -9.02),
       bounceT: clamp(0.88 - aimY * 0.36, 0.5, 0.9),
       aimX: aimX, aimY: aimY
     };
+    return deliveryCache.pts;
+  }
+  function isWicketOutcome(out) {
+    return !!(out && (out.wicket || out.dismissal === 'runout' ||
+      out.dismissal === 'bowled' || out.dismissal === 'caught' || out.dismissal === 'lbw'));
   }
   var ballPos = V3(-0.4, 1, 17);
   var ballPrev = ballPos.clone();
@@ -968,13 +1280,35 @@ export function createScene3D(THREE, canvas, opts) {
     var dir = state.shotDirection;
     var pts = deliveryPoints(state.delivery);
     var sector = typeof out.sector === 'number' ? out.sector
+      : typeof state.sector === 'number' ? state.sector
       : SHOT_SECTORS[state.shotId] != null ? SHOT_SECTORS[state.shotId]
       : dir === 'leg' ? 72 : dir === 'off' ? -52 : 0;
     var plan = {
       from: pts.contact.clone(), target: V3(0, 0.9, -12.4), arc: 1.2,
-      kind: 'keeper', chaser: null, runBetween: false, catchAt: null, sector: sector
+      kind: 'keeper', chaser: null, runBetween: false, catchAt: null, sector: sector,
+      throwTarget: null, runoutEnd: null, interactive: !!state.interactive, pickedUp: false
     };
-    if (out.wicket && out.dismissal === 'bowled') {
+    if (out.dismissal === 'runout') {
+      // Ball goes to a fielder, who throws at the end the batsman is
+      // running to on the attempted leg (runs = completed crossings).
+      plan.kind = 'runout';
+      plan.runBetween = true;
+      plan.target = sectorTarget(sector, 29, 0.1);
+      plan.chaser = nearestFielderTo(plan.target, false);
+      plan.arc = state.shotLoft ? 4.2 : 1.5;
+      var attemptedLeg = Math.max(0, out.runs || 0);
+      plan.runoutEnd = attemptedLeg % 2 === 0 ? 'bowler' : 'striker';
+      plan.throwTarget = plan.runoutEnd === 'striker'
+        ? V3(0, 0.55, -10.06) : V3(0, 0.55, 10.06);
+    } else if (state.interactive && !(out.runs >= 4) && !isWicketOutcome(out)) {
+      // Decision window: ball rolls out to a fielder and holds there
+      // while the batsmen hesitate; final outcome replans afterwards.
+      plan.kind = 'runs';
+      plan.runBetween = true;
+      plan.target = sectorTarget(sector, 30, 0.1);
+      plan.chaser = nearestFielderTo(plan.target, false);
+      plan.arc = state.shotLoft ? 4.2 : 1.5;
+    } else if (out.wicket && out.dismissal === 'bowled') {
       plan.kind = 'bowled';
       plan.target.set(0, 0.42, -10.06); plan.arc = 0.05;
     } else if (out.wicket && out.dismissal === 'lbw') {
@@ -1026,7 +1360,9 @@ export function createScene3D(THREE, canvas, opts) {
     // t: 0..1 across the outcome window.
     var plan = outcomePlan;
     if (!plan) { out.copy(ballPos); return out; }
+    if (state.interactive && plan.kind === 'runs') t = Math.min(t, 0.6); // hold with the fielder
     var flightEnd = plan.kind === 'six' ? 0.62 : plan.kind === 'caught' ? 0.58
+      : plan.kind === 'runout' ? 0.42
       : plan.kind === 'bowled' || plan.kind === 'lbw' || plan.kind === 'keeper' ? 0.3
       : 0.52;
     if (t < flightEnd) {
@@ -1041,9 +1377,25 @@ export function createScene3D(THREE, canvas, opts) {
       return out;
     }
     var v = (t - flightEnd) / (1 - flightEnd);
-    if (plan.kind === 'bowled') {
+    if (plan.kind === 'runout') {
+      // Pickup (hold), flat throw at the stumps, deflection away.
+      if (t < 0.52) {
+        out.copy(plan.target); out.y = 0.35 + (t - flightEnd) * 4; // scooped up
+      } else if (t < 0.72) {
+        var tw = (t - 0.52) / 0.2;
+        out.lerpVectors(plan.target, plan.throwTarget, easeOut(tw));
+        out.y = lerp(0.75, plan.throwTarget.y, tw) + Math.sin(tw * Math.PI) * 1.1;
+      } else {
+        var dw = clamp((t - 0.72) / 0.28, 0, 1);
+        returnFrom.copy(plan.throwTarget);
+        returnTo.set(plan.throwTarget.x + 1.6, 0.5, plan.throwTarget.z + (plan.runoutEnd === 'striker' ? -2.2 : 2.2));
+        out.lerpVectors(returnFrom, returnTo, easeOut(dw));
+        out.y = Math.max(0.055, plan.throwTarget.y + Math.sin(dw * Math.PI) * 0.7 - dw * 0.55);
+      }
+    } else if (plan.kind === 'bowled') {
       // Deflects off the stumps toward the keeper.
       returnFrom.set(0, 0.42, -10.06);
+      returnTo.set(0.3, 1, -12.4);
       out.lerpVectors(returnFrom, returnTo, easeOut(v));
       out.y += Math.sin(v * Math.PI) * 0.5;
     } else if (plan.kind === 'lbw' || plan.kind === 'defend') {
@@ -1051,12 +1403,14 @@ export function createScene3D(THREE, canvas, opts) {
       out.y = Math.max(0.055, plan.target.y * (1 - v * 2.2));
       if (v > 0.55 && plan.kind === 'defend') {
         var w = (v - 0.55) / 0.45;
+        returnTo.set(0.3, 1, -12.4);
         out.lerpVectors(plan.target, returnTo, easeOut(w));
         out.y += Math.sin(w * Math.PI) * 1.6;
       }
     } else if ((plan.kind === 'runs' || plan.kind === 'dot') && v > 0.42) {
       // Fielder picks up and throws back to the keeper.
       var w2 = (v - 0.42) / 0.58;
+      returnTo.set(0.3, 1, -12.4);
       out.lerpVectors(plan.target, returnTo, easeOut(w2));
       out.y = 0.4 + Math.sin(w2 * Math.PI) * 2.4;
     } else {
@@ -1073,6 +1427,20 @@ export function createScene3D(THREE, canvas, opts) {
   var outcomeHandled = false, swapPending = false;
   var cameraMode = 'broadcast';
   var camPos = V3(2.4, 8, 29), camTarget = V3(0, 1.2, -5), camFov = 47;
+  /* v4 state: replay / interactive / fielding / manual running.
+     viewState is a reused shallow copy of the controller state with
+     a virtual timeline during replay, so every existing pose system
+     re-animates in slow motion without wall-clock outcome timing. */
+  var viewState = {};
+  var replayInfo = { active: false, progress: 0, angle: 'side-on', virtualPhase: '', kind: null, blend: 0 };
+  var replayCutPending = false, lastReplayKey = '';
+  var interactiveActive = false;
+  var controlledFielder = null, diveStart = -1e12, diveDirX = 0, diveDirZ = 1,
+    diveQuality = 0.5, diveCount = 0, fieldingQuality = 0.5;
+  var runState = { mode: 'none', frac: 0, total: 0, facing: 0 };
+  var planSignature = '', appliedSwapKey = null, outcomeKey = null;
+  var ballVel = V3();
+  var lastNow = 0;
 
   function angleLerp(a, b, k) {
     var d = (b - a) % (Math.PI * 2);
@@ -1129,9 +1497,11 @@ export function createScene3D(THREE, canvas, opts) {
       );
       pose.handL.set(-0.34, lerp(1.75, 0.95, ft), 0.3);
       var out = state.outcome;
-      if (phase === 'outcome' && out && out.wicket && elapsed > 500) {
+      var celebrateAt = out && out.dismissal === 'runout'
+        ? (state.outcomeMs || 2400) * 0.74 : 500;
+      if (phase === 'outcome' && isWicketOutcome(out) && elapsed > celebrateAt && !state.interactive) {
         // Appeal / celebration: both arms skyward with a little jump.
-        var ap = smooth((elapsed - 500) / 350);
+        var ap = smooth((elapsed - celebrateAt) / 350);
         pose.handL.set(lerp(pose.handL.x, -0.38, ap), lerp(pose.handL.y, 2.05, ap), 0.25);
         pose.handR.set(lerp(pose.handR.x, 0.38, ap), lerp(pose.handR.y, 2.05, ap), 0.25);
         pose.hipY += Math.abs(Math.sin(elapsed * 0.011)) * 0.09 * ap;
@@ -1152,7 +1522,8 @@ export function createScene3D(THREE, canvas, opts) {
      bottom hand below it, both derived from the bat's own transform. */
   var batAxisTmp = V3();
   function setBatHands(pose) {
-    batAxisTmp.set(0, 1, 0).applyEuler(new THREE.Euler(pose.batRotX, pose.batRotY, pose.batRotZ));
+    eulerTmp.set(pose.batRotX, pose.batRotY, pose.batRotZ);
+    batAxisTmp.set(0, 1, 0).applyEuler(eulerTmp);
     pose.handL.copy(pose.batPos).addScaledVector(batAxisTmp, 0.05);
     pose.handR.copy(pose.batPos).addScaledVector(batAxisTmp, -0.13);
   }
@@ -1245,7 +1616,8 @@ export function createScene3D(THREE, canvas, opts) {
         pts.contact.z - POS.striker.z);
       if (shotId === 'late-cut' || shotId === 'fine-glance') contactLocal.z -= 0.14;
       swingB.batRotX = anim.rx; swingB.batRotZ = anim.rz; swingB.batRotY = -0.08;
-      batAxisTmp.set(0, 1, 0).applyEuler(new THREE.Euler(anim.rx, -0.08, anim.rz));
+      eulerTmp.set(anim.rx, -0.08, anim.rz);
+      batAxisTmp.set(0, 1, 0).applyEuler(eulerTmp);
       swingB.batPos.copy(contactLocal).addScaledVector(batAxisTmp, 0.42);
       swingB.hipY = anim.hip; swingB.lean = anim.lean; swingB.twist = anim.twist;
       if (anim.foot === 'front') {
@@ -1316,8 +1688,15 @@ export function createScene3D(THREE, canvas, opts) {
       pose.hipY = 0.86; pose.lean = 0.3; pose.twist = 0;
       pose.headPitch = 0.15; pose.headYaw = 0;
       pose.footL.set(-0.26, 0.05, 0.08); pose.footR.set(0.26, 0.05, 0.08);
-      if (out.wicket && elapsed > 450) { // appeal with the bowler
-        var ap = smooth((elapsed - 450) / 320);
+      var keeperCelebrateAt = out.dismissal === 'runout' ? (state.outcomeMs || 2400) * 0.74 : 450;
+      if (out.dismissal === 'runout' && outcomePlan && outcomePlan.runoutEnd === 'striker' && ot > 0.45 && ot <= 0.74) {
+        // Up to the stumps, gloves ready to take the throw / break them.
+        pose.hipY = 0.8; pose.lean = 0.42;
+        pose.handL.set(-0.14, 0.62, 0.52);
+        pose.handR.set(0.14, 0.62, 0.52);
+        pose.headPitch = 0.25;
+      } else if (isWicketOutcome(out) && elapsed > keeperCelebrateAt && !state.interactive) { // appeal
+        var ap = smooth((elapsed - keeperCelebrateAt) / 320);
         pose.handL.set(lerp(-0.1, -0.36, ap), lerp(0.95, 2.0, ap), 0.3);
         pose.handR.set(lerp(0.1, 0.36, ap), lerp(0.95, 2.0, ap), 0.3);
         pose.hipY += Math.abs(Math.sin(elapsed * 0.012)) * 0.08 * ap;
@@ -1344,10 +1723,11 @@ export function createScene3D(THREE, canvas, opts) {
 
   function fielderPose(player, state, now, elapsed, pose, seed) {
     var out = state.outcome;
-    if (state.phase === 'outcome' && out) {
-      if (out.wicket && elapsed > 500) { // celebrate
+    if (state.phase === 'outcome' && out && !state.interactive) {
+      var celebrateAt = out.dismissal === 'runout' ? (state.outcomeMs || 2400) * 0.74 : 500;
+      if (isWicketOutcome(out) && elapsed > celebrateAt) { // celebrate
         idlePose(pose, now, seed, 0);
-        var ap = smooth((elapsed - 500) / 350);
+        var ap = smooth((elapsed - celebrateAt) / 350);
         pose.handL.set(lerp(-0.13, -0.4, ap), lerp(0.82, 2.0, ap), 0.2);
         pose.handR.set(lerp(0.13, 0.4, ap), lerp(0.82, 2.0, ap), 0.2);
         pose.hipY += Math.abs(Math.sin(now * 0.012 + seed * 2)) * 0.1 * ap;
@@ -1371,10 +1751,16 @@ export function createScene3D(THREE, canvas, opts) {
     pose.footL.set(-0.16, 0.05, 0.02); pose.footR.set(0.16, 0.05, 0.02);
     pose.handL.set(-0.26, 0.85, -0.12); // hands behind back
     pose.handR.set(0.26, 0.85, -0.12);
-    if (state.phase !== 'outcome' || !state.outcome || elapsed < 650) return;
+    if (state.phase !== 'outcome' || !state.outcome || state.interactive) return;
     var out = state.outcome;
-    var s = smooth((elapsed - 650) / 380);
-    if (out.runs === 6) { // both arms up
+    // Run-out finger only once the throw has broken the stumps.
+    var signalAt = out.dismissal === 'runout' ? (state.outcomeMs || 2400) * 0.74 : 650;
+    if (elapsed < signalAt) return;
+    var s = smooth((elapsed - signalAt) / 380);
+    if (out.dismissal === 'runout' || (isWicketOutcome(out) && out.runs < 4)) { // the finger
+      pose.handR.set(lerp(0.26, 0.3, s), lerp(0.85, 2.1, s), 0.18);
+      pose.headPitch = 0.02;
+    } else if (out.runs === 6) { // both arms up
       pose.handL.set(lerp(-0.26, -0.34, s), lerp(0.85, 2.08, s), 0.1);
       pose.handR.set(lerp(0.26, 0.34, s), lerp(0.85, 2.08, s), 0.1);
     } else if (out.runs === 4) { // wave one arm across the chest
@@ -1427,55 +1813,133 @@ export function createScene3D(THREE, canvas, opts) {
     } else if (phase === 'delivery' || phase === 'outcome') {
       var ft = clamp(elapsed / 1600, 0, 1);
       desiredPos.set(POS.bowlerCrease.x, 0, lerp(POS.bowlerCrease.z, 7.4, easeOut(ft)));
-      if (phase === 'outcome' && ot > 0.72 && !(out && out.wicket)) {
+      var bowlerFace = Math.PI;
+      if (phase === 'outcome' && outcomePlan && outcomePlan.kind === 'runout' &&
+          outcomePlan.runoutEnd === 'bowler' && ot > 0.4) {
+        // Get back to the stumps to take the throw and break them.
+        desiredPos.set(0.55, 0, 10.75);
+        bowlerFace = Math.PI;
+      } else if (phase === 'outcome' && ot > 0.72 && !isWicketOutcome(out) && !state.interactive) {
         desiredPos.lerp(POS.bowlerMark, smooth((ot - 0.72) / 0.28)); // walk back
       }
-      movePlayer(bowler, desiredPos, Math.PI, dt, phase === 'outcome' && ot > 0.72 ? 2.2 : 14);
+      movePlayer(bowler, desiredPos, bowlerFace, dt, phase === 'outcome' && ot > 0.72 ? 2.2 : 14);
     } else {
       movePlayer(bowler, POS.bowlerMark, Math.PI, dt, 3.2);
     }
     bowlerPose(state, now, elapsed, bowler.targetPose);
     setPose(bowler, dt, phase === 'runup' ? 26 : 15);
 
-    /* Batsmen. */
-    var running = phase === 'outcome' && outcomePlan && outcomePlan.runBetween && out && out.runs >= 1 && out.runs <= 3;
+    /* Batsmen: normal running, interactive hesitation, manual
+       extra-run attempts / turn-backs, and run-outs (short of the
+       crease when the throw hits). `total` counts crossings from the
+       striker's end; frac 0 = striker end, 1 = bowler end. */
+    var isRunout = !!(out && out.dismissal === 'runout');
+    var running = phase === 'outcome' && outcomePlan && outcomePlan.runBetween && out &&
+      (state.interactive || isRunout || (out.runs >= 1 && out.runs <= 3));
     if (running) {
-      var runs = out.runs;
+      var runs = clamp(out.runs || 0, 0, 3);
       var rp = clamp((ot - 0.16) / 0.76, 0, 1);
-      var crossings = runs;
-      var total = rp * crossings;
-      var leg = Math.floor(Math.min(total, crossings - 0.0001));
+      var total, mode = 'run', hesitate = 0, shortOfCrease = false;
+      if (state.interactive) {
+        // Ease to mid-pitch and hover, ready to go or get back.
+        mode = 'hesitate';
+        var hesT = smooth(clamp(elapsed / 1300, 0, 1));
+        hesitate = hesT;
+        var startTotal = runs; // completed crossings before the window
+        var midTotal = Math.floor(startTotal) + 0.5;
+        if (midTotal < startTotal) midTotal += 1;
+        total = lerp(startTotal, midTotal, hesT) + Math.sin(now * 0.004) * 0.012 * hesT;
+      } else if (isRunout) {
+        mode = 'runout';
+        // Sprint the attempted leg but only reach ~74% of it when the
+        // throw breaks the stumps at ot=0.72, then stop / walk off.
+        var legP = clamp((ot - 0.14) / 0.58, 0, 1);
+        total = runs + easeOut(legP) * 0.74;
+        shortOfCrease = ot >= 0.7;
+      } else if (state.runAttempt === false) {
+        mode = 'turn-back';
+        // Completed runs, a hopeful start on the extra, then sent back.
+        var doneP = clamp(rp / 0.6, 0, 1);
+        var excursion = rp <= 0.6 ? 0 : Math.sin(clamp((rp - 0.6) / 0.4, 0, 1) * Math.PI) * 0.42;
+        total = doneP * runs + excursion;
+      } else if (state.runAttempt === true) {
+        mode = 'extra-run';
+        total = clamp((ot - 0.13) / 0.68, 0, 1) * runs; // committed, quicker
+      } else {
+        total = rp * runs;
+      }
+      var leg = Math.floor(Math.min(total, 3.9999));
       var legT = total - leg;
-      var eased = legT < 0.12 ? smooth(legT / 0.12) * 0.12
+      var easedLeg = legT < 0.12 ? smooth(legT / 0.12) * 0.12
         : legT > 0.88 ? 0.88 + smooth((legT - 0.88) / 0.12) * 0.12 : legT;
-      var frac = (leg % 2 === 0) ? eased : 1 - eased; // 0 = striker end, 1 = bowler end
-      var runPhase = now * 0.016;
-      // Striker runs in the -X lane, non-striker in the +X lane.
-      desiredPos.set(-0.85, 0, lerp(POS.striker.z, POS.nonStriker.z, frac));
+      var frac = (leg % 2 === 0) ? easedLeg : 1 - easedLeg;
+      // Facing: direction of travel on this leg (turn-back flips).
       var facing = (leg % 2 === 0) ? 0 : Math.PI;
-      if (rp >= 1) facing = crossings % 2 === 1 ? 0 : Math.PI;
+      if (mode === 'turn-back' && rp > 0.8) facing = facing === 0 ? Math.PI : 0;
+      if (mode === 'run' && rp >= 1) facing = runs % 2 === 1 ? 0 : Math.PI;
+      if (mode === 'extra-run' && total >= runs) facing = runs % 2 === 1 ? 0 : Math.PI;
+      runState.mode = mode; runState.frac = frac; runState.total = total; runState.facing = facing;
+      var runPhase = now * (mode === 'extra-run' || mode === 'runout' ? 0.019 : 0.016);
+      desiredPos.set(-0.85, 0, lerp(POS.striker.z, POS.nonStriker.z, frac));
+      desiredPos2.set(0.95, 0, lerp(POS.nonStriker.z, POS.striker.z, frac));
+      if (isRunout && ot > 0.84) {
+        // Head down, walk off toward the pavilion side from where he
+        // was stranded; partner stays at his end.
+        var offT = smooth((ot - 0.84) / 0.16);
+        desiredPos.x = lerp(desiredPos.x, -8.5, offT);
+        facing = Math.atan2(-8.5 - desiredPos.x, -4);
+      }
       movePlayer(strikerObj, desiredPos, facing, dt, 30);
-      runPose(strikerObj.targetPose, runPhase, { stride: 0.78, lift: 0.4, lean: 0.36, holdR: true });
-      strikerObj.targetPose.handR.set(0.34, 0.82, -0.15); // bat carried in right hand
-      strikerObj.targetPose.batPos.copy(strikerObj.targetPose.handR);
-      strikerObj.targetPose.batRotX = 1.25; strikerObj.targetPose.batRotZ = 0.15;
-      if (legT > 0.86 && rp < 1) { // ground the bat at the crease
-        strikerObj.targetPose.lean = 0.62;
-        strikerObj.targetPose.batRotX = 0.25;
-        strikerObj.targetPose.handR.set(0.3, 0.55, 0.45);
+      movePlayer(nonStrikerObj, desiredPos2, facing === 0 ? Math.PI : 0, dt, 30);
+      if (mode === 'hesitate' && hesitate > 0.85) {
+        // Ready crouch mid-pitch, bat grounded, watching the fielder.
+        [strikerObj, nonStrikerObj].forEach(function (bat, bi) {
+          var pose = bat.targetPose;
+          pose.hipY = 0.78 + Math.abs(Math.sin(now * 0.006 + bi * 2)) * 0.035;
+          pose.lean = 0.42; pose.twist = bi ? -0.25 : 0.25;
+          pose.headPitch = 0.18; pose.headYaw = bi ? 0.5 : -0.5;
+          pose.footL.set(-0.24, 0.05, 0.3); pose.footR.set(0.24, 0.05, -0.26);
+          pose.handR.set(0.3, 0.52, 0.48); // bat grounded ahead
+          pose.handL.set(-0.24, 0.85, 0.18);
+          pose.batPos.copy(pose.handR);
+          pose.batRotX = 0.22; pose.batRotZ = 0.08;
+        });
+      } else if (shortOfCrease && ot <= 0.84) {
+        // Full-stretch dive for the crease that comes up short.
+        runPose(strikerObj.targetPose, runPhase, { stride: 0.85, lift: 0.42, lean: 0.55, holdR: true });
+        strikerObj.targetPose.hipY = 0.62;
+        strikerObj.targetPose.lean = 0.85;
+        strikerObj.targetPose.headPitch = 0.5;
+        strikerObj.targetPose.handR.set(0.28, 0.34, 0.72); // bat stretched out, short
         strikerObj.targetPose.batPos.copy(strikerObj.targetPose.handR);
+        strikerObj.targetPose.batRotX = 0.12; strikerObj.targetPose.batRotZ = 0.05;
+        runPose(nonStrikerObj.targetPose, runPhase + 1.7, { stride: 0.6, lift: 0.3, lean: 0.3, holdR: true });
+        nonStrikerObj.targetPose.handR.set(0.34, 0.82, -0.15);
+        nonStrikerObj.targetPose.batPos.copy(nonStrikerObj.targetPose.handR);
+        nonStrikerObj.targetPose.batRotX = 1.25;
+      } else {
+        runPose(strikerObj.targetPose, runPhase, { stride: 0.78, lift: 0.4, lean: 0.36, holdR: true });
+        strikerObj.targetPose.handR.set(0.34, 0.82, -0.15); // bat carried in right hand
+        strikerObj.targetPose.batPos.copy(strikerObj.targetPose.handR);
+        strikerObj.targetPose.batRotX = 1.25; strikerObj.targetPose.batRotZ = 0.15;
+        if ((legT > 0.86 && rp < 1 && mode === 'run') ||
+            (mode === 'extra-run' && legT > 0.82 && total < runs)) { // ground the bat
+          strikerObj.targetPose.lean = 0.62;
+          strikerObj.targetPose.batRotX = 0.25;
+          strikerObj.targetPose.handR.set(0.3, 0.55, 0.45);
+          strikerObj.targetPose.batPos.copy(strikerObj.targetPose.handR);
+        }
+        if (isRunout && ot > 0.84) strikerObj.targetPose.headPitch = 0.55;
+        runPose(nonStrikerObj.targetPose, runPhase + 1.7, { stride: 0.78, lift: 0.4, lean: 0.36, holdR: true });
+        nonStrikerObj.targetPose.handR.set(0.34, 0.82, -0.15);
+        nonStrikerObj.targetPose.batPos.copy(nonStrikerObj.targetPose.handR);
+        nonStrikerObj.targetPose.batRotX = 1.25; nonStrikerObj.targetPose.batRotZ = 0.15;
       }
       setPose(strikerObj, dt, 24);
-      desiredPos2.set(0.95, 0, lerp(POS.nonStriker.z, POS.striker.z, frac));
-      movePlayer(nonStrikerObj, desiredPos2, facing === 0 ? Math.PI : 0, dt, 30);
-      runPose(nonStrikerObj.targetPose, runPhase + 1.7, { stride: 0.78, lift: 0.4, lean: 0.36, holdR: true });
-      nonStrikerObj.targetPose.handR.set(0.34, 0.82, -0.15);
-      nonStrikerObj.targetPose.batPos.copy(nonStrikerObj.targetPose.handR);
-      nonStrikerObj.targetPose.batRotX = 1.25; nonStrikerObj.targetPose.batRotZ = 0.15;
       setPose(nonStrikerObj, dt, 24);
     } else {
       // Striker at the crease (or walking off / in / celebrating).
-      if (phase === 'outcome' && out && out.wicket && ot > 0.3) {
+      if (phase === 'outcome' && isWicketOutcome(out) && !state.interactive && ot > 0.3) {
         var walkT = smooth((ot - 0.3) / 0.7);
         desiredPos.set(lerp(POS.striker.x, -7.5, walkT), 0, lerp(POS.striker.z, -19, walkT));
         movePlayer(strikerObj, desiredPos, Math.atan2(-8, -10), dt, 5);
@@ -1546,6 +2010,10 @@ export function createScene3D(THREE, canvas, opts) {
     if (phase === 'delivery' || phase === 'outcome') {
       desiredPos.x += (typeof state.delivery.aimX === 'number' ? state.delivery.aimX * 1.55 : line * 0.42);
     }
+    if (phase === 'outcome' && outcomePlan && outcomePlan.kind === 'runout' &&
+        outcomePlan.runoutEnd === 'striker' && ot > 0.4) {
+      desiredPos.set(0.45, 0, -10.85); // up to the stumps for the throw
+    }
     movePlayer(keeper, desiredPos, 0, dt, 10);
     keeper.root.rotation.z = (phase === 'outcome' && Math.abs(line) === 2)
       ? -line * 0.32 * Math.sin(clamp(ot / 0.55, 0, 1) * Math.PI) : 0;
@@ -1559,12 +2027,106 @@ export function createScene3D(THREE, canvas, opts) {
     }
     setPose(slip, dt, 14);
 
-    /* Fielders: chase / catch / pickup / throw, else ready positions. */
+    /* Fielders: chase / catch / pickup / throw, else ready positions.
+       During the interactive window the nearest fielder (the plan
+       chaser) is player-controlled: dx/dz move him in world axes,
+       dive lunges him, and a highlight ring marks him. */
+    var fielding = state.fielding || null;
+    var fieldingActive = !!(fielding && fielding.active && phase === 'outcome');
+    fieldingQuality = fielding && typeof fielding.quality === 'number'
+      ? clamp(fielding.quality, 0, 1) : 0.5;
+    if (fieldingActive && !controlledFielder) {
+      controlledFielder = (outcomePlan && outcomePlan.chaser) ||
+        nearestFielderTo(ballPos, false);
+    }
+    if (!fieldingActive && now - diveStart > 750) controlledFielder = null;
     fielders.forEach(function (fielder, i) {
+      var isControlled = fielder === controlledFielder && (fieldingActive || now - diveStart <= 750);
       var isChaser = phase === 'outcome' && outcomePlan && outcomePlan.chaser === fielder;
+      if (isControlled) {
+        var dx = fieldingActive ? clamp(fielding.dx || 0, -1, 1) : 0;
+        var dz = fieldingActive ? clamp(fielding.dz || 0, -1, 1) : 0;
+        var mag = Math.hypot(dx, dz);
+        if (mag > 1) { dx /= mag; dz /= mag; mag = 1; }
+        // Dive trigger: lunge toward input direction, else the ball.
+        if (fieldingActive && fielding.dive && now - diveStart > 750) {
+          diveStart = now; diveCount++;
+          diveQuality = fieldingQuality;
+          if (mag > 0.15) { diveDirX = dx / mag; diveDirZ = dz / mag; }
+          else {
+            var bdx = ballPos.x - fielder.root.position.x;
+            var bdz = ballPos.z - fielder.root.position.z;
+            var bl = Math.hypot(bdx, bdz) || 1;
+            diveDirX = bdx / bl; diveDirZ = bdz / bl;
+          }
+        }
+        var diveT = clamp((now - diveStart) / 700, 0, 1);
+        var diving = now - diveStart <= 700;
+        var speed = (6.2 + fieldingQuality * 2.6) * mag;
+        fielder.root.position.x += dx * speed * dt;
+        fielder.root.position.z += dz * speed * dt;
+        if (diving) { // lunge, strongest mid-dive, scaled by quality
+          var lunge = Math.sin(diveT * Math.PI) * (3.2 + diveQuality * 3.4);
+          fielder.root.position.x += diveDirX * lunge * dt;
+          fielder.root.position.z += diveDirZ * lunge * dt;
+          fielder.root.position.y = Math.sin(diveT * Math.PI) * 0.22;
+        } else {
+          fielder.root.position.y = 0;
+        }
+        // Stay inside the rope.
+        var eLen = Math.hypot(fielder.root.position.x / BOUNDARY_X,
+          fielder.root.position.z / BOUNDARY_Z);
+        if (eLen > 0.97) {
+          fielder.root.position.x *= 0.97 / eLen;
+          fielder.root.position.z *= 0.97 / eLen;
+        }
+        var faceBall = Math.atan2(ballPos.x - fielder.root.position.x,
+          ballPos.z - fielder.root.position.z);
+        var cFace = diving ? Math.atan2(diveDirX, diveDirZ)
+          : mag > 0.15 ? Math.atan2(dx, dz) : faceBall;
+        fielder.root.rotation.y = angleLerp(fielder.root.rotation.y, cFace,
+          1 - Math.exp(-dt * 14));
+        var distBall = Math.hypot(ballPos.x - fielder.root.position.x,
+          ballPos.z - fielder.root.position.z);
+        if (diving) {
+          var pose = fielder.targetPose;
+          pose.hipY = lerp(0.85, 0.34, Math.sin(diveT * Math.PI));
+          pose.lean = 1.12; pose.twist = 0;
+          pose.headPitch = -0.25; pose.headYaw = 0;
+          pose.handL.set(-0.16, 0.42, 0.78); // both hands to the ball
+          pose.handR.set(0.16, 0.42, 0.78);
+          pose.footL.set(-0.18, 0.34, -0.62); // legs trailing
+          pose.footR.set(0.2, 0.42, -0.7);
+        } else if (outcomePlan && outcomePlan.kind === 'runout' && ot > 0.52 && ot < 0.78) {
+          idlePose(fielder.targetPose, now, i, 0.1); // throw at the stumps
+          var rThrowT = clamp((ot - 0.52) / 0.2, 0, 1);
+          fielder.targetPose.handR.set(0.3, track(rThrowT, [[0, 0.5], [0.45, 2.0], [1, 0.8]]),
+            track(rThrowT, [[0, 0.3], [0.45, -0.3], [1, 0.55]]));
+          fielder.targetPose.twist = lerp(-0.5, 0.4, rThrowT);
+          fielder.root.rotation.y = angleLerp(fielder.root.rotation.y,
+            Math.atan2(outcomePlan.throwTarget.x - fielder.root.position.x,
+              outcomePlan.throwTarget.z - fielder.root.position.z), 1 - Math.exp(-dt * 10));
+        } else if (distBall < 1.5 && state.interactive && ot > 0.4) {
+          idlePose(fielder.targetPose, now, i, 0.55); // picked up, holding
+          fielder.targetPose.handL.set(-0.12, 0.78, 0.4);
+          fielder.targetPose.handR.set(0.14, 0.82, 0.42);
+          fielder.targetPose.lean = 0.34;
+        } else if (mag > 0.15) {
+          runPose(fielder.targetPose, now * 0.018 + i * 2, {
+            stride: 0.55 + mag * 0.35, lift: 0.3 + mag * 0.18, lean: 0.42
+          });
+        } else {
+          idlePose(fielder.targetPose, now, i, 0.62); // ready, on toes
+          fielder.targetPose.handL.set(-0.16, 0.55, 0.38);
+          fielder.targetPose.handR.set(0.16, 0.55, 0.38);
+        }
+        setPose(fielder, dt, 26);
+        return;
+      }
+      if (fielder.root.position.y !== 0) fielder.root.position.y = 0;
       if (isChaser) {
         var plan = outcomePlan;
-        var flightEnd = plan.kind === 'caught' ? 0.58 : 0.52;
+        var flightEnd = plan.kind === 'caught' ? 0.58 : plan.kind === 'runout' ? 0.42 : 0.52;
         var chaseT = smooth(clamp(ot / flightEnd, 0, 1));
         desiredPos.copy(plan.target);
         desiredPos.y = 0;
@@ -1576,7 +2138,9 @@ export function createScene3D(THREE, canvas, opts) {
         var moving = ot < flightEnd && chaseT < 0.98;
         var face = moving
           ? Math.atan2(plan.target.x - fielder.root.position.x, plan.target.z - fielder.root.position.z)
-          : Math.atan2(-fielder.root.position.x, -fielder.root.position.z);
+          : plan.kind === 'runout' && plan.throwTarget
+            ? Math.atan2(plan.throwTarget.x - fielder.root.position.x, plan.throwTarget.z - fielder.root.position.z)
+            : Math.atan2(-fielder.root.position.x, -fielder.root.position.z);
         movePlayer(fielder, desiredPos, face, dt, 26);
         if (plan.kind === 'caught' && ot > flightEnd - 0.14 && ot < flightEnd + 0.25) {
           idlePose(fielder.targetPose, now, i, 0);
@@ -1586,11 +2150,34 @@ export function createScene3D(THREE, canvas, opts) {
           fielder.targetPose.headPitch = -0.3;
         } else if (moving) {
           runPose(fielder.targetPose, now * 0.017 + i * 2, { stride: 0.8, lift: 0.42, lean: 0.4 });
+          if (plan.kind === 'four' && ot > flightEnd - 0.12) {
+            // Sliding stop at the rope.
+            fielder.targetPose.hipY = 0.45;
+            fielder.targetPose.lean = 0.95;
+            fielder.targetPose.handR.set(0.2, 0.3, 0.7);
+          }
+        } else if (state.interactive && ot >= flightEnd) {
+          // Picked up and holding during the decision window.
+          var pickT = clamp((ot - flightEnd) / 0.14, 0, 1);
+          idlePose(fielder.targetPose, now, i, lerp(0.85, 0.3, pickT));
+          fielder.targetPose.handR.set(0.16, lerp(0.28, 0.85, pickT), 0.45);
+          fielder.targetPose.handL.set(-0.14, lerp(0.4, 0.8, pickT), 0.4);
+          fielder.targetPose.lean = lerp(0.85, 0.3, pickT);
+        } else if (plan.kind === 'runout' && ot >= flightEnd && ot < 0.52) {
+          idlePose(fielder.targetPose, now, i, 0.85); // scoop it up
+          fielder.targetPose.handR.set(0.25, 0.28, 0.5);
+          fielder.targetPose.lean = 0.85;
+        } else if (plan.kind === 'runout' && ot >= 0.52 && ot < 0.8) {
+          idlePose(fielder.targetPose, now, i, 0.1); // flat throw at the stumps
+          var throwT2 = clamp((ot - 0.52) / 0.2, 0, 1);
+          fielder.targetPose.handR.set(0.3, track(throwT2, [[0, 0.5], [0.45, 2.0], [1, 0.8]]),
+            track(throwT2, [[0, 0.3], [0.45, -0.3], [1, 0.55]]));
+          fielder.targetPose.twist = lerp(-0.5, 0.4, throwT2);
         } else if (ot >= flightEnd && ot < flightEnd + 0.22 && plan.kind !== 'caught') {
           idlePose(fielder.targetPose, now, i, 0.85); // bend to pick up
           fielder.targetPose.handR.set(0.25, 0.28, 0.5);
           fielder.targetPose.lean = 0.85;
-        } else if (ot >= flightEnd + 0.22 && (plan.kind === 'runs' || plan.kind === 'dot')) {
+        } else if (ot >= flightEnd + 0.22 && (plan.kind === 'runs' || plan.kind === 'dot') && !state.interactive) {
           idlePose(fielder.targetPose, now, i, 0.1); // throw back in
           var throwT = clamp((ot - flightEnd - 0.22) / 0.25, 0, 1);
           fielder.targetPose.handR.set(0.3, track(throwT, [[0, 0.5], [0.45, 2.0], [1, 0.8]]),
@@ -1614,6 +2201,18 @@ export function createScene3D(THREE, canvas, opts) {
       }
       setPose(fielder, dt, isChaser ? 24 : 13);
     });
+    // Highlight ring follows the controlled fielder.
+    if (controlledFielder && (fieldingActive || now - diveStart <= 750)) {
+      fieldingRing.visible = true;
+      fieldingRing.position.set(controlledFielder.root.position.x, 0.05,
+        controlledFielder.root.position.z);
+      var ringPulse = 1 + Math.sin(now * 0.012) * 0.12;
+      fieldingRing.scale.set(ringPulse, 1, ringPulse);
+      fieldingRingMesh.material.color.setHSL(0.02 + fieldingQuality * 0.31, 0.9, 0.55);
+      fieldingBeam.material.color.copy(fieldingRingMesh.material.color);
+    } else {
+      fieldingRing.visible = false;
+    }
 
     /* Umpire. */
     movePlayer(umpire, POS.umpire, Math.PI, dt, 4);
@@ -1631,7 +2230,31 @@ export function createScene3D(THREE, canvas, opts) {
     var reserve = state.reserveBottom || 0;
     var reserveLift = clamp(reserve / Math.max(1, viewH), 0, 0.45);
     var fov = portrait ? 60 : 47;
-    if (state.menuMode) {
+    if (replayInfo.active) {
+      // Replay: a genuinely different angle per outcome, slow dolly,
+      // tighter telephoto FOV. Angle chosen when the replay starts.
+      var rp2 = replayInfo.progress;
+      var dolly = Math.sin(rp2 * Math.PI);
+      if (replayInfo.angle === 'stump-cam') {
+        desiredCamPos.set(3.4, 1.7 + reserveLift, -16.8);
+        desiredCamTarget.set(ballPos.x * 0.5, Math.max(0.7, ballPos.y), lerp(4, -9.4, rp2));
+        fov = portrait ? 54 : 42;
+      } else if (replayInfo.angle === 'high-wide') {
+        desiredCamPos.set(-26 - dolly * 5, 15 + reserveLift * 3, 16 - dolly * 8);
+        desiredCamTarget.copy(ballPos);
+        desiredCamTarget.y = Math.max(0.8, ballPos.y * 0.85);
+        desiredCamTarget.lerp(tmpA.set(0, 1, -6), phase === 'outcome' ? 0.25 : 0.55);
+        fov = portrait ? 58 : 44;
+      } else if (replayInfo.angle === 'side-tracking') {
+        desiredCamPos.set(19, 5.2 + reserveLift * 2, clamp(ballPos.z * 0.55, -13, 10));
+        desiredCamTarget.set(ballPos.x * 0.45, 1.0, ballPos.z * 0.8);
+        fov = portrait ? 56 : 41;
+      } else { // side-on
+        desiredCamPos.set(portrait ? 31 : 25, 5.4 + reserveLift * 2, -2 + dolly * 5);
+        desiredCamTarget.set(ballPos.x * 0.35, 1.05, lerp(-4, ballPos.z, 0.45));
+        fov = portrait ? 57 : 40;
+      }
+    } else if (state.menuMode) {
       var ang = now * 0.000045;
       desiredCamPos.set(Math.sin(ang) * 44, 15, Math.cos(ang) * 44);
       desiredCamTarget.set(0, 1.2, 0);
@@ -1666,7 +2289,18 @@ export function createScene3D(THREE, canvas, opts) {
       } else if (phase === 'outcome') {
         var ot = clamp(elapsed / (state.outcomeMs || 2400), 0, 1);
         var out = state.outcome || {};
-        if (out.wicket) { // closer celebratory angle on the action
+        if (state.interactive) {
+          // Hold a broadcast follow on ball + fielder while deciding.
+          desiredCamPos.set(clamp(ballPos.x * 0.18, -9, 9), baseY - 0.8, baseZ - 4.5);
+          desiredCamTarget.set(ballPos.x * 0.72, 0.9, clamp(ballPos.z, -13, 13));
+          fov = portrait ? 58 : 45;
+        } else if (out.dismissal === 'runout' && ot > 0.45) {
+          // Swing to the end under threat as the throw comes in.
+          var endZ = outcomePlan && outcomePlan.runoutEnd === 'bowler' ? 10.06 : -10.06;
+          desiredCamPos.set(9.5, 4.8, endZ * 0.35);
+          desiredCamTarget.set(0, 0.9, endZ);
+          fov = portrait ? 56 : 43;
+        } else if (isWicketOutcome(out)) { // closer celebratory angle
           desiredCamPos.set(7.5, 4.6, 6);
           desiredCamTarget.set(0, 1.2, -8.5);
           fov = portrait ? 56 : 44;
@@ -1679,7 +2313,7 @@ export function createScene3D(THREE, canvas, opts) {
           desiredCamPos.set(2.0, baseY - 1.2, baseZ - 5);
           desiredCamTarget.set(ballPos.x * 0.55, 1.0, clamp(ballPos.z, -12, 12));
         }
-        if (ot > 0.8) { // glide back for the next ball
+        if (ot > 0.8 && !state.interactive) { // glide back for the next ball
           var back = smooth((ot - 0.8) / 0.2);
           desiredCamPos.lerp(tmpA.set(2.3, baseY, baseZ), back);
           desiredCamTarget.lerp(tmpB.set(0, 1.15, -5.5), back);
@@ -1689,8 +2323,19 @@ export function createScene3D(THREE, canvas, opts) {
         desiredCamPos.y = baseY + Math.sin(now * 0.00017) * 0.5;
       }
     }
-    var posK = 1 - Math.exp(-dt * (phase === 'outcome' ? 3.4 : 2.6));
-    var tgtK = 1 - Math.exp(-dt * (phase === 'delivery' || phase === 'outcome' ? 7.5 : 3.2));
+    if (replayCutPending) { // hard cut to the replay angle, like TV
+      camPos.copy(desiredCamPos);
+      camTarget.copy(desiredCamTarget);
+      camFov = fov;
+      replayCutPending = false;
+    }
+    var posRate = replayInfo.active ? 2.1
+      : state.interactive ? 2.4
+      : phase === 'outcome' ? 3.4 : 2.6;
+    var tgtRate = replayInfo.active ? 5.2
+      : phase === 'delivery' || phase === 'outcome' ? 7.5 : 3.2;
+    var posK = 1 - Math.exp(-dt * posRate);
+    var tgtK = 1 - Math.exp(-dt * tgtRate);
     camPos.lerp(desiredCamPos, posK);
     camTarget.lerp(desiredCamTarget, tgtK);
     camFov = lerp(camFov, fov, 1 - Math.exp(-dt * 3.5));
@@ -1705,6 +2350,18 @@ export function createScene3D(THREE, canvas, opts) {
       shake *= Math.exp(-dt * 5.5);
     }
     camera.lookAt(camTarget);
+    // Letterbox bars sized to the frustum at z=-1.15, faded by blend.
+    var blend = replayInfo.blend;
+    letterboxTop.visible = letterboxBottom.visible = blend > 0.03;
+    if (letterboxTop.visible) {
+      var halfH = Math.tan(camFov * Math.PI / 360) * 1.15;
+      var barH = halfH * 0.16 * blend;
+      letterboxTop.scale.set(halfH * camera.aspect * 1.05, barH / 0.16, 1);
+      letterboxBottom.scale.copy(letterboxTop.scale);
+      letterboxTop.position.y = halfH - barH / 2;
+      letterboxBottom.position.y = -halfH + barH / 2;
+      letterboxMat.opacity = 0.92 * blend;
+    }
   }
 
   /* ---------------- main update ---------------- */
@@ -1718,40 +2375,118 @@ export function createScene3D(THREE, canvas, opts) {
       s.stumps.forEach(function (stump) { stump.rotation.z = 0; });
     });
   }
-  function updateBails(state, dt) {
-    var out = state.outcome;
-    if (state.phase === 'outcome' && out && out.wicket && out.dismissal === 'bowled' && !outcomeHandled) {
-      outcomeHandled = true;
-      stumpsFar.bails.forEach(function (b, i) {
-        b.flying = true;
-        b.vel.set((i === 0 ? -1 : 1) * (0.7 + Math.random() * 0.6), 2.6 + Math.random(), -2.4 - Math.random() * 1.4);
-        b.spin = (i === 0 ? -1 : 1) * (7 + Math.random() * 5);
-      });
-      stumpsFar.stumps[1].rotation.z = 0.16;
-      stumpsFar.stumps[2].rotation.z = 0.07;
-    }
-    stumpsFar.bails.forEach(function (b) {
-      if (!b.flying) return;
-      b.vel.y -= 9.8 * dt;
-      b.mesh.position.addScaledVector(b.vel, dt);
-      b.mesh.rotation.x += b.spin * dt;
-      if (b.mesh.position.y < 0.03) {
-        b.mesh.position.y = 0.03;
-        b.vel.set(0, 0, 0);
-        b.flying = false;
-      }
+  function breakStumps(set, dirZ) {
+    set.bails.forEach(function (b, i) {
+      b.flying = true;
+      b.vel.set((i === 0 ? -1 : 1) * (0.7 + Math.random() * 0.6),
+        2.6 + Math.random(), dirZ * (2.2 + Math.random() * 1.4));
+      b.spin = (i === 0 ? -1 : 1) * (7 + Math.random() * 5);
     });
+    set.stumps[1].rotation.z = 0.16;
+    set.stumps[2].rotation.z = 0.07;
+  }
+  function updateBails(state, now, dt) {
+    var out = state.outcome;
+    var elapsed = now - (state.phaseStart || now);
+    var ot = clamp(elapsed / (state.outcomeMs || 2400), 0, 1);
+    if (state.phase === 'outcome' && out && !state.interactive && !outcomeHandled) {
+      if (out.dismissal === 'bowled' && ot >= 0.27) {
+        outcomeHandled = true;
+        breakStumps(stumpsFar, -1);
+      } else if (out.dismissal === 'runout' && ot >= 0.72 && outcomePlan) {
+        outcomeHandled = true;
+        if (outcomePlan.runoutEnd === 'striker') breakStumps(stumpsFar, -1);
+        else breakStumps(stumpsNear, 1);
+        shake = Math.max(shake, 0.45);
+      }
+    }
+    [stumpsFar, stumpsNear].forEach(function (set) {
+      set.bails.forEach(function (b) {
+        if (!b.flying) return;
+        b.vel.y -= 9.8 * dt;
+        b.mesh.position.addScaledVector(b.vel, dt);
+        b.mesh.rotation.x += b.spin * dt;
+        if (b.mesh.position.y < 0.03) {
+          b.mesh.position.y = 0.03;
+          b.vel.set(0, 0, 0);
+          b.flying = false;
+        }
+      });
+    });
+  }
+
+  function outcomeSignature(state) {
+    var out = state.outcome || {};
+    return [out.runs, out.dismissal, out.extra, state.shotDirection,
+      state.shotId, out.sector, state.sector].join('|');
+  }
+  function swapStrikers() {
+    var tmp = strikerObj; strikerObj = nonStrikerObj; nonStrikerObj = tmp;
+  }
+  function applyPendingSwap() {
+    if (!swapPending) return;
+    swapStrikers();
+    swapPending = false;
+    appliedSwapKey = outcomeKey;
+  }
+  var blankTemplate = blankPose();
+  function resetCastForReplay(state) {
+    strikerObj.root.position.set(POS.striker.x + (state.creaseX || 0), 0, POS.striker.z);
+    strikerObj.root.rotation.set(0, 0, 0);
+    nonStrikerObj.root.position.copy(POS.nonStriker);
+    nonStrikerObj.root.rotation.set(0, Math.PI, 0);
+    bowler.root.position.copy(POS.bowlerMark);
+    bowler.root.rotation.set(0, Math.PI, 0);
+    keeper.root.position.copy(POS.keeper);
+    keeper.root.rotation.set(0, 0, 0);
+    slip.root.position.copy(slip.home);
+    slip.root.rotation.set(0, slip.homeRotY, 0);
+    umpire.root.position.copy(POS.umpire);
+    umpire.root.rotation.set(0, Math.PI, 0);
+    fielders.forEach(function (f) {
+      f.root.position.copy(f.home);
+      f.root.rotation.set(0, f.homeRotY, 0);
+    });
+    cast.forEach(function (player) {
+      copyPose(player.pose, blankTemplate);
+      copyPose(player.targetPose, blankTemplate);
+    });
+    controlledFielder = null;
+    fieldingRing.visible = false;
+    clearTrail();
+    resetBails();
+    outcomeHandled = false;
+    shake = 0;
+  }
+  function applyReplayLook(dt) {
+    var target = replayInfo.active ? 1 : 0;
+    replayInfo.blend += (target - replayInfo.blend) * (1 - Math.exp(-dt * 3.6));
+    var b = replayInfo.blend;
+    hemi.intensity = lerp(LIGHT_BASE.hemi, LIGHT_BASE.hemi * 0.72, b);
+    sun.intensity = lerp(LIGHT_BASE.sun, LIGHT_BASE.sun * 0.88, b);
+    fill.intensity = lerp(LIGHT_BASE.fill, LIGHT_BASE.fill * 1.25, b);
+    rim.intensity = lerp(LIGHT_BASE.rim, LIGHT_BASE.rim * 1.35, b);
+    pitchLight.intensity = lerp(LIGHT_BASE.pitch, LIGHT_BASE.pitch * 0.8, b);
+    scene.fog.near = lerp(LIGHT_BASE.fogNear, 62, b);
+    scene.fog.far = lerp(LIGHT_BASE.fogFar, 190, b);
+    scene.fog.color.lerpColors(fogBaseColor, fogReplayColor, b);
+    if (renderer.toneMappingExposure != null) {
+      renderer.toneMappingExposure = lerp(LIGHT_BASE.exposure, LIGHT_BASE.exposure * 0.9, b);
+    }
   }
 
   function draw(state, now) {
     if (typeof document !== 'undefined' && document.hidden) { prevNow = now; return; }
     var dt = prevNow ? clamp((now - prevNow) / 1000, 0.001, 0.05) : 0.016;
     prevNow = now;
+    lastNow = now;
     applyTeams(state);
     if (state.fieldPreset && state.fieldPreset !== currentFieldId) {
       applyFieldPreset(state.fieldPreset);
     }
-    if (state.scoreText) updateScreen(state.scoreText, state.scoreSub || '');
+    var isReplay = state.phase === 'replay' || state.replay === true;
+    if (isReplay) updateScreen('REPLAY', state.scoreText || state.scoreSub || '');
+    else if (state.scoreText) updateScreen(state.scoreText, state.scoreSub || '');
 
     if (state.matchKey && state.matchKey !== lastMatchKey) {
       lastMatchKey = state.matchKey;
@@ -1760,83 +2495,200 @@ export function createScene3D(THREE, canvas, opts) {
       nonStriker.root.position.copy(POS.nonStriker);
       resetBails();
       outcomePlan = null;
+      planSignature = '';
+      swapPending = false;
+      appliedSwapKey = null;
+      controlledFielder = null;
     }
-    var newOutcome = state.phase === 'outcome' &&
-      (lastPhase !== 'outcome' || (state.outcomeSeq != null && state.outcomeSeq !== lastOutcomeSeq));
-    if (state.phase !== lastPhase || newOutcome) {
-      if (newOutcome) {
-        if (swapPending) { // previous ball's crossing completes first
-          var tmp0 = strikerObj; strikerObj = nonStrikerObj; nonStrikerObj = tmp0;
-          swapPending = false;
+
+    /* Build the effective state. Replay re-animates run-up ->
+       delivery -> outcome on a virtual slow-motion timeline driven
+       by replay progress (elapsed / outcomeMs), never by the
+       original wall-clock outcome timing. Interactive maps onto the
+       outcome choreography with the ball held at the fielder. */
+    var es = viewState;
+    for (var key in es) delete es[key];
+    for (var key2 in state) es[key2] = state[key2];
+    var virtualNow = now;
+    replayInfo.active = isReplay;
+    if (isReplay) {
+      var replayMs = state.outcomeMs || 5200;
+      var replayElapsed = now - (state.phaseStart || now);
+      var p = clamp(replayElapsed / replayMs, 0, 1);
+      var epoch = state.phaseStart || now;
+      var vPhase, segElapsed, segMs;
+      if (p < 0.14) { vPhase = 'runup'; segMs = 800; segElapsed = (p / 0.14) * segMs; virtualNow = epoch + segElapsed; }
+      else if (p < 0.42) { vPhase = 'delivery'; segMs = 1500; segElapsed = ((p - 0.14) / 0.28) * segMs; virtualNow = epoch + 800 + segElapsed; }
+      else { vPhase = 'outcome'; segMs = 2900; segElapsed = ((p - 0.42) / 0.58) * segMs; virtualNow = epoch + 2300 + segElapsed; }
+      es.phase = vPhase;
+      es.phaseStart = virtualNow - segElapsed;
+      es.runupMs = 800;
+      es.deliveryMs = 1500;
+      es.outcomeMs = 2900;
+      es.swingContactAt = epoch + 2300;
+      es.swingStartedAt = epoch + 2300 - 190;
+      es.replay = true;
+      es.interactive = false;
+      es.fielding = null;
+      es.showTimingRing = false;
+      es.showAimMarker = false;
+      es.showLandingMarker = false;
+      if (!es.outcome) es.outcome = { runs: 0, wicket: false, dismissal: null, extra: null };
+      replayInfo.progress = p;
+      replayInfo.virtualPhase = vPhase;
+    } else {
+      replayInfo.progress = 0;
+      replayInfo.virtualPhase = '';
+      if (state.phase === 'interactive') {
+        es.phase = 'outcome';
+        es.interactive = true;
+        if (!es.outcome) {
+          es.outcome = { runs: state.runsCompleted || 0, wicket: false, dismissal: null, extra: null };
         }
-        lastOutcomeSeq = state.outcomeSeq != null ? state.outcomeSeq : lastOutcomeSeq + 1;
-        outcomePlan = planOutcome(state);
-        outcomeHandled = false;
-        var out = state.outcome || {};
-        if (out.runs === 6 || out.wicket) shake = out.runs === 6 ? 0.9 : 0.65;
-        swapPending = !!(outcomePlan.runBetween && out.runs % 2 === 1);
+        if (!es.outcomeMs) es.outcomeMs = 3200;
       }
-      if (lastPhase === 'outcome' && state.phase !== 'outcome') {
-        if (swapPending) {
-          var tmp = strikerObj; strikerObj = nonStrikerObj; nonStrikerObj = tmp;
-          swapPending = false;
-        }
+    }
+    interactiveActive = !isReplay && !!es.interactive && es.phase === 'outcome';
+
+    /* Replay entry: reset the cast, replan, pick the replay angle,
+       and undo an already-applied striker swap so the right batsman
+       faces again (it is re-applied when the replay ends). */
+    var replayKey = isReplay
+      ? String(state.outcomeSeq != null ? state.outcomeSeq : '') + '|' + (state.phaseStart || '')
+      : '';
+    if (isReplay && replayKey !== lastReplayKey) {
+      lastReplayKey = replayKey;
+      replayCutPending = true;
+      resetCastForReplay(state);
+      if (appliedSwapKey !== null && appliedSwapKey === outcomeKey) {
+        swapStrikers();
+        swapPending = true;
+        appliedSwapKey = null;
+      }
+      outcomePlan = planOutcome(es);
+      planSignature = outcomeSignature(es);
+      replayInfo.kind = outcomePlan.kind;
+      replayInfo.angle = outcomePlan.kind === 'six' || outcomePlan.kind === 'caught' ||
+          outcomePlan.kind === 'four' ? 'high-wide'
+        : outcomePlan.kind === 'bowled' || outcomePlan.kind === 'lbw' ||
+          outcomePlan.kind === 'keeper' ? 'stump-cam'
+        : outcomePlan.kind === 'runout' ? 'side-tracking' : 'side-on';
+    }
+    if (!isReplay) lastReplayKey = '';
+    if (isReplay && outcomePlan) replayInfo.kind = outcomePlan.kind;
+
+    /* Outcome planning / replanning. A changed outcome core during
+       the outcome window (e.g. interactive decision resolves to a
+       run-out) replans in place; the striker swap is deferred until
+       any replay of this ball has finished. */
+    var seqChanged = state.outcomeSeq != null && state.outcomeSeq !== lastOutcomeSeq;
+    var newOutcome = !isReplay && es.phase === 'outcome' &&
+      (lastPhase !== 'outcome' || seqChanged);
+    var sig = es.phase === 'outcome' ? outcomeSignature(es) : '';
+    var sigChanged = !isReplay && es.phase === 'outcome' && !!outcomePlan &&
+      lastPhase === 'outcome' && sig !== planSignature;
+    if (newOutcome || sigChanged) {
+      if (newOutcome && swapPending &&
+          (seqChanged || lastPhase === 'idle' || lastPhase === 'runup' || lastPhase === 'delivery')) {
+        applyPendingSwap(); // previous ball's crossing completes first
+      }
+      if (newOutcome) {
+        lastOutcomeSeq = state.outcomeSeq != null ? state.outcomeSeq : lastOutcomeSeq + 1;
+        outcomeKey = lastOutcomeSeq;
+      }
+      outcomePlan = planOutcome(es);
+      planSignature = sig;
+      outcomeHandled = false;
+      resetBails();
+      var out0 = es.outcome || {};
+      if (!es.interactive && (out0.runs === 6 || isWicketOutcome(out0))) {
+        shake = out0.runs === 6 ? 0.9 : 0.65;
+      }
+      swapPending = !!(outcomePlan.runBetween && (out0.runs || 0) % 2 === 1);
+    }
+    if (es.phase !== lastPhase) {
+      if (lastPhase === 'outcome' && es.phase !== 'outcome' && !isReplay) {
+        applyPendingSwap();
         resetBails();
       }
-      if (state.phase === 'idle' || state.phase === 'runup') resetBails();
-      lastPhase = state.phase;
+      if ((es.phase === 'idle' || es.phase === 'runup') && !isReplay) resetBails();
+      if (es.phase !== 'outcome') runState.mode = 'none';
+      lastPhase = es.phase;
     }
 
-    updateCast(state, now, dt);
+    updateCast(es, virtualNow, dt);
 
-    /* Ball position by phase. */
-    var phase = state.phase;
-    var elapsed = now - (state.phaseStart || now);
+    /* Ball position by (virtual) phase. */
+    var phase = es.phase;
+    var elapsed = virtualNow - (es.phaseStart || virtualNow);
     ballPrev.copy(ballPos);
     if (phase === 'delivery') {
-      var pts = deliveryPoints(state.delivery);
-      deliveryBallAt(state.delivery, pts, clamp(elapsed / (state.deliveryMs || 1100), 0, 1), ballPos);
+      var pts = deliveryPoints(es.delivery);
+      deliveryBallAt(es.delivery, pts, clamp(elapsed / (es.deliveryMs || 1100), 0, 1), ballPos);
     } else if (phase === 'outcome') {
-      outcomeBallAt(state, clamp(elapsed / (state.outcomeMs || 2400), 0, 1), ballPos);
+      var otBall = clamp(elapsed / (es.outcomeMs || 2400), 0, 1);
+      outcomeBallAt(es, otBall, ballPos);
+      if (interactiveActive && outcomePlan && otBall > 0.5) {
+        // Fielder picks up and holds; ball then rides in his hand.
+        var holder = controlledFielder || outcomePlan.chaser;
+        if (holder) {
+          var holderDist = Math.hypot(holder.root.position.x - outcomePlan.target.x,
+            holder.root.position.z - outcomePlan.target.z);
+          if (holderDist < 1.7) outcomePlan.pickedUp = true;
+          if (outcomePlan.pickedUp) {
+            ballPos.set(
+              holder.root.position.x + Math.sin(holder.root.rotation.y) * 0.45,
+              0.88,
+              holder.root.position.z + Math.cos(holder.root.rotation.y) * 0.45);
+          }
+        }
+      }
     } else {
       // In the bowler's hand (idle bounce / run-up until release).
       tmpA.copy(bowler.pose.handR);
       bowler.root.updateMatrixWorld();
       ballPos.copy(bowler.root.localToWorld(tmpA));
-      if (phase === 'idle' && Math.sin(now * 0.006) > 0.86) ballPos.y = 0.06; // bounce on the turf
+      if (phase === 'idle' && Math.sin(virtualNow * 0.006) > 0.86) ballPos.y = 0.06;
     }
     ball.position.copy(ballPos);
     var ballSpeed = ballPos.distanceTo(ballPrev) / Math.max(dt, 0.001);
+    ballVel.subVectors(ballPos, ballPrev).divideScalar(Math.max(dt, 0.001));
     ball.rotation.x -= ballSpeed * dt * 2.4;
     ball.rotation.z += ballSpeed * dt * 0.7;
+    // Contact shadow blob: tight + dark near the turf, wide + faint high.
+    ballShadow.position.set(ballPos.x, 0.035, ballPos.z);
+    var shadowScale = clamp(1.15 - ballPos.y * 0.07, 0.35, 1.15);
+    ballShadow.scale.set(shadowScale, shadowScale, 1);
+    ballShadow.material.opacity = clamp(0.46 - ballPos.y * 0.035, 0.08, 0.46);
+    trail.material.opacity = clamp(0.25 + ballSpeed * 0.02, 0.25, 0.75);
     updateTrail(ballPos, phase === 'delivery' || phase === 'outcome');
-    updateBails(state, dt);
+    updateBails(es, virtualNow, dt);
 
     /* Bowler aim marker + striker guard indicator. */
-    if (state.showAimMarker && state.aim) {
-      var aimPts = deliveryPoints({ aimX: state.aim.x, aimY: state.aim.y, type: 'fast' });
+    if (es.showAimMarker && es.aim) {
+      var aimPts = deliveryPoints({ aimX: es.aim.x, aimY: es.aim.y, type: 'fast' });
       aimMarker.visible = true;
       aimMarker.position.set(aimPts.bounce.x, 0.05, aimPts.bounce.z);
       var aimPulse = 1 + Math.sin(now * 0.01) * 0.14;
       aimMarker.scale.set(aimPulse, 1, aimPulse);
       aimRing.material.color.set(
-        state.aim.y < 0.14 ? 0xef476f : state.aim.y > 0.72 ? 0xffb703 : 0x2ec4b6);
+        es.aim.y < 0.14 ? 0xef476f : es.aim.y > 0.72 ? 0xffb703 : 0x2ec4b6);
     } else {
       aimMarker.visible = false;
     }
-    guardMarker.position.set(POS.striker.x + (state.creaseX || 0), 0.045, POS.striker.z);
-    guardMarker.material.color.set((state.creaseX || 0) < -0.3 ? 0xef476f : 0x7ec8e3);
-    guardMarker.material.opacity = state.menuMode ? 0 : 0.75;
+    guardMarker.position.set(POS.striker.x + (es.creaseX || 0), 0.045, POS.striker.z);
+    guardMarker.material.color.set((es.creaseX || 0) < -0.3 ? 0xef476f : 0x7ec8e3);
+    guardMarker.material.opacity = es.menuMode || isReplay ? 0 : 0.75;
 
     /* Landing marker + timing ring. */
-    var delivery = state.delivery;
-    if (delivery && (phase === 'runup' || phase === 'delivery' || state.showLandingMarker)) {
+    var delivery = es.delivery;
+    if (delivery && (phase === 'runup' || phase === 'delivery' || es.showLandingMarker) && !isReplay) {
       var dpts = deliveryPoints(delivery);
       landingMarker.position.set(dpts.bounce.x, 0.04, dpts.bounce.z);
       var pulse = 1 + Math.sin(now * 0.012) * 0.12;
       landingMarker.scale.set(pulse, pulse, 1);
       if (phase === 'delivery') {
-        var bt = clamp(elapsed / (state.deliveryMs || 1100), 0, 1);
+        var bt = clamp(elapsed / (es.deliveryMs || 1100), 0, 1);
         landingMarker.material.opacity = bt < dpts.bounceT ? 0.85 : Math.max(0, 0.85 - (bt - dpts.bounceT) * 4);
       } else {
         landingMarker.material.opacity = 0.4 + Math.sin(now * 0.008) * 0.15;
@@ -1848,9 +2700,9 @@ export function createScene3D(THREE, canvas, opts) {
     } else {
       landingMarker.material.opacity = 0;
     }
-    if (phase === 'delivery' && state.showTimingRing) {
+    if (phase === 'delivery' && es.showTimingRing) {
       var cpts = deliveryPoints(delivery);
-      var tt = clamp(elapsed / (state.deliveryMs || 1100), 0, 1);
+      var tt = clamp(elapsed / (es.deliveryMs || 1100), 0, 1);
       timingRing.position.copy(cpts.contact);
       timingRing.lookAt(camera.position);
       var ringScale = lerp(1.05, 0.085, easeInOut(tt));
@@ -1861,8 +2713,9 @@ export function createScene3D(THREE, canvas, opts) {
       timingRing.material.opacity = 0;
     }
 
-    /* Crowd wave. */
-    var excitement = state.excitement || 0;
+    /* Crowd wave + LED boards + floodlight glow (all cheap). */
+    var excitement = clamp(es.excitement || 0, 0, 1);
+    if (isReplay) excitement = Math.max(excitement, 0.45);
     var posAttr = crowdPoints.geometry.attributes.position;
     var amp = 0.14 + excitement * 0.55;
     var waveSpeed = 0.0028 + excitement * 0.007;
@@ -1870,14 +2723,30 @@ export function createScene3D(THREE, canvas, opts) {
       posAttr.array[i * 3 + 1] = crowdBase[i] + Math.sin(now * waveSpeed + crowdPhase[i]) * amp;
     }
     posAttr.needsUpdate = true;
+    crowdPoints.material.size = 0.85 + excitement * 0.4;
+    for (var bi = 0; bi < boardMats.length; bi++) {
+      boardMats[bi].emissiveIntensity =
+        0.34 + 0.16 * (0.5 + 0.5 * Math.sin(now * 0.0035 + bi * 0.9)) + excitement * 0.12;
+    }
+    if (ledMat) {
+      ledMat.emissiveIntensity = 0.7 + 0.45 * (0.5 + 0.5 * Math.sin(now * 0.004)) + excitement * 0.5;
+      ledMat.emissive.setHSL(0.58 + 0.07 * Math.sin(now * 0.0006), 0.85, 0.55);
+    }
+    for (var gi = 0; gi < towerGlows.length; gi++) {
+      towerGlows[gi].material.opacity = 0.68 + 0.09 * Math.sin(now * 0.002 + gi * 1.7);
+    }
+    if (screenGlow) screenGlow.material.opacity = 0.16 + excitement * 0.22;
 
-    updateCamera(state, now, dt);
+    applyReplayLook(dt);
+    updateCamera(es, virtualNow, dt);
     renderer.render(scene, camera);
   }
 
   function resize(w, h) {
     viewW = w; viewH = h;
-    var dpr = Math.min((typeof window !== 'undefined' && window.devicePixelRatio) || 1, 2);
+    // Pixel-ratio cap for mobile GPUs (tighter on large canvases).
+    var dprCap = w * h > 1600000 ? 1.5 : 1.75;
+    var dpr = Math.min((typeof window !== 'undefined' && window.devicePixelRatio) || 1, dprCap);
     if (renderer.setPixelRatio) renderer.setPixelRatio(dpr);
     renderer.setSize(w, h, false);
     camera.aspect = w / Math.max(1, h);
@@ -1908,8 +2777,31 @@ export function createScene3D(THREE, canvas, opts) {
       deliveryPoints: deliveryPoints, planOutcome: planOutcome,
       FIELD_PRESETS: FIELD_PRESETS, applyFieldPreset: applyFieldPreset,
       getFieldId: function () { return currentFieldId; },
-      fielders: fielders, slip: slip, keeper: keeper,
-      aimMarker: aimMarker, guardMarker: guardMarker
+      fielders: fielders, slip: slip, keeper: keeper, umpire: umpire,
+      aimMarker: aimMarker, guardMarker: guardMarker,
+      fieldingRing: fieldingRing, ballShadow: ballShadow,
+      stumpsFar: stumpsFar, stumpsNear: stumpsNear,
+      getBallPos: function () { return ballPos; },
+      getReplay: function () {
+        return {
+          active: replayInfo.active, progress: replayInfo.progress,
+          angle: replayInfo.angle, virtualPhase: replayInfo.virtualPhase,
+          kind: replayInfo.kind, blend: replayInfo.blend
+        };
+      },
+      getFielding: function () {
+        return {
+          controlled: controlledFielder,
+          ringVisible: fieldingRing.visible,
+          diving: lastNow - diveStart <= 700,
+          diveCount: diveCount, quality: fieldingQuality
+        };
+      },
+      getControlledFielder: function () { return controlledFielder; },
+      getRunState: function () {
+        return { mode: runState.mode, frac: runState.frac, total: runState.total, facing: runState.facing };
+      },
+      isInteractive: function () { return interactiveActive; }
     }
   };
 }

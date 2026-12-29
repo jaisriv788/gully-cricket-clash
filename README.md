@@ -21,6 +21,15 @@ no real names or likenesses), 1 / 2 / 5 overs or a custom number of overs
 and wickets (default 2 overs, 3 wickets), and a choice of who bats first
 or a coin toss.
 
+**v4 — swipe gestures, minimal TV overlay, manual running & fielding.**
+Mobile batting is swipe-only (no shot pad): swipe anywhere to hit, tap to
+leave, press-hold to defend, drag before release to move in the crease,
+FRONT/BACK chips for footwork. Bowling is drag-to-aim + swipe-up to bowl.
+A compact TV scorebug (score, overs, target/RRR, this-over chips, ball
+speed) replaces the big panels. Balls into a gap open a decision window:
+the batting side chooses RUN or STAY (push too hard and you're run out),
+the fielding side chases and throws. Boundaries/wickets get a slow-mo
+replay (tap to skip), and 📊 opens the wagon wheel + pitch map.
 **v3 — classic cricket-game controls.** Crease movement (A/D), footwork + 8-way shot combos (cover drive, sweep, reverse sweep, cut, pull, hook…), a free bowler aim marker for ball placement, six field settings with a field map, and a full in-game How to Play guide. **v2 — true 3D broadcast presentation.** The game now renders a real-time
 3D stadium (Three.js): perspective pitch, tiered stands with an animated
 crowd, floodlights, sightscreens, ad boards and a big screen. Players are
@@ -38,46 +47,50 @@ renderer — it never breaks.
 Tap **📖 How to Play** on the menu (or **?** during a match) for the full
 in-game guide with these same tables.
 
-### Batting — crease movement, footwork, shot combos, timing
+### Batting — swipe to hit (mobile) / keys (PC)
 
-Classic cricket-game controls: move in the crease, choose your footwork,
-then press a direction as the ball reaches you. That press is your timing.
+Mobile is **swipe-only — there is no shot pad**. As the ball reaches you,
+swipe anywhere on the pitch in the direction you want to hit it. The shot
+fires the moment the swipe crosses a small threshold, so swipe timing is
+your shot timing (stricter in v4 — swipe as the ball arrives). A faster,
+longer swipe means more power; a fast long swipe lofts it.
 
-- **Move in the crease:** hold **A / D** (or hold **◀ ▶**) before and during
-  the run-up. Moving **across to the off side (A)** opens the leg-side
-  flick and sweep but exposes your stumps if you miss a straight ball.
-  **Backing away to leg (D)** opens the off-side cut and drive.
-- **Footwork:** hold **W** = front foot (drive full balls), hold **S** =
-  back foot (pull/cut short balls). No footwork key = auto footwork.
-  On mobile, FRONT/BACK are toggles.
-- **Shot direction:** arrow keys, 8 directions — diagonals are two arrows
-  together (e.g. `↑+←`). **Space** = casual straight shot. Mobile: 8-way
-  shot pad, or swipe on the pitch.
-- **Modifiers:** hold **Shift / LOFT** to hit over the top (more sixes,
-  more catches), hold **E / DEFEND** to block, **L / LEAVE** to leave.
+- **Swipe** = shot (8 directions). **Tap** = leave. **Press & hold** or a
+  short downward swipe = defensive block.
+- **Footwork:** tap the small **FRONT / BACK** chips (front = drive full
+  balls, back = pull/cut short balls). FRONT/BACK chip + swipe direction
+  gives all 16 shot combos below. On PC hold **W** front / **S** back;
+  no footwork key = auto footwork.
+- **Move in the crease:** on mobile, slowly **drag left/right before the
+  bowler releases**; after release a swipe is your shot. On PC hold
+  **A / D**. Moving across to the off side opens the flick & sweep but
+  exposes your stumps; backing away to leg opens the cut & drive.
+- **PC shots:** arrow keys (8 directions — diagonals are two arrows
+  together, e.g. `↑+←`), **Space** straight, hold **Shift** to loft,
+  hold **E** to defend, **L** to leave.
 
-| Shot | PC keys | Touch | Best against |
+| Shot | PC keys | Touch (swipe) | Best against |
 | --- | --- | --- | --- |
-| Straight drive | `W + ↑` | FRONT + ↑ | Full or good length, straight |
-| Cover drive | `W + ↖ (↑+←)` | FRONT + ↖ | Full, outside off stump |
-| Square drive | `W + ←` | FRONT + ← | Full and wide outside off |
-| On drive | `W + ↗ (↑+→)` | FRONT + ↗ | Full, on leg stump |
-| Flick to midwicket | `W + →` | FRONT + → | Full or good, on the pads |
-| Sweep | `W + ↘ (↓+→)` | FRONT + ↘ | Spin, good length, leg side |
-| Reverse sweep | `W + ↙ (↓+←)` | FRONT + ↙ | Spin only — very risky! |
-| Dig out | `W + ↓` | FRONT + ↓ | Yorker at your toes |
-| Cut | `S + ←` | BACK + ← | Short and wide outside off |
-| Back-foot punch | `S + ↖ (↑+←)` | BACK + ↖ | Short of a length, off side |
-| Pull | `S + →` | BACK + → | Short, leg side / body line |
-| Hook | `S + ↗ (↑+→)` | BACK + ↗ | Bouncer at head height |
-| Fine-leg glance | `S + ↘ (↓+→)` | BACK + ↘ | Good length, down the leg side |
-| Late cut / guide to third man | `S + ↓` | BACK + ↓ | Good length, just outside off |
-| Straight punch | `S + ↑` | BACK + ↑ | Short of a length, straight |
-| Back-foot sweep | `S + ↙ (↓+←)` | BACK + ↙ | Spin, dragging it from off — risky |
-| Defensive block | Hold `E` (+ arrow) | Hold DEFEND | Good length / yorker you must survive |
-| Leave | `L` | LEAVE | Wide balls outside off stump |
-| Loft (modifier) | Hold `Shift` + shot | Hold LOFT + shot | Full balls / spin in the slot — six or out! |
-| Move in crease | Hold `A` / `D` | Hold ◀ ▶ | Across (A) to flick/sweep · back away (D) to cut/drive |
+| Straight drive | `W + ↑` | FRONT chip + swipe ↑ | Full or good length, straight |
+| Cover drive | `W + ↖ (↑+←)` | FRONT chip + swipe ↖ | Full, outside off stump |
+| Square drive | `W + ←` | FRONT chip + swipe ← | Full and wide outside off |
+| On drive | `W + ↗ (↑+→)` | FRONT chip + swipe ↗ | Full, on leg stump |
+| Flick to midwicket | `W + →` | FRONT chip + swipe → | Full or good, on the pads |
+| Sweep | `W + ↘ (↓+→)` | FRONT chip + swipe ↘ | Spin, good length, leg side |
+| Reverse sweep | `W + ↙ (↓+←)` | FRONT chip + swipe ↙ | Spin only — very risky! |
+| Dig out | `W + ↓` | FRONT chip + swipe ↓ | Yorker at your toes |
+| Cut | `S + ←` | BACK chip + swipe ← | Short and wide outside off |
+| Back-foot punch | `S + ↖ (↑+←)` | BACK chip + swipe ↖ | Short of a length, off side |
+| Pull | `S + →` | BACK chip + swipe → | Short, leg side / body line |
+| Hook | `S + ↗ (↑+→)` | BACK chip + swipe ↗ | Bouncer at head height |
+| Fine-leg glance | `S + ↘ (↓+→)` | BACK chip + swipe ↘ | Good length, down the leg side |
+| Late cut / guide to third man | `S + ↓` | BACK chip + swipe ↓ | Good length, just outside off |
+| Straight punch | `S + ↑` | BACK chip + swipe ↑ | Short of a length, straight |
+| Back-foot sweep | `S + ↙ (↓+←)` | BACK chip + swipe ↙ | Spin, dragging it from off — risky |
+| Defensive block | Hold `E` (+ arrow) | Press & hold / short swipe ↓ | Good length / yorker you must survive |
+| Leave | `L` | Tap | Wide balls outside off stump |
+| Loft (modifier) | Hold `Shift` + shot | Fast, long swipe | Full balls / spin in the slot — six or out! |
+| Move in crease | Hold `A` / `D` | Slow drag ◀ ▶ before release | Across to flick/sweep · back away to cut/drive |
 
 Auto footwork (no W/S): arrow alone plays the sensible shot for that
 direction — ↑ straight drive, ↖ cover drive, ← cut (short) / square drive
@@ -89,19 +102,46 @@ named timing feedback after every shot ("Cover drive · Perfect timing!").
 
 ### Bowling — ball placement is in your hands
 
-- **Aim marker:** drag the ring on the **pitch pad** (or drag on the pitch
-  itself) to place the ball anywhere — wide outside off to down leg,
-  yorker to bouncer. Arrow keys / WASD nudge it. Line (`1–5`) and length
-  (`6–9`) buttons are quick presets that move the marker.
+- **Aim:** **drag on the pitch** to place the ball exactly (the aim pad is
+  a magnified inset of the same spot) — wide outside off to down leg,
+  yorker to bouncer. Arrow keys / WASD nudge it on PC. Line (`1–5`) and
+  length (`6–9`) chips are quick presets that move the marker. A mini
+  pitch map shows where your deliveries have landed.
 - **Delivery:** ⚡ fast · 🎯 yorker · ⬆ bouncer · 🌀 spin, plus **F / 🐢**
   slower ball.
-- **Release meter:** press **Space / BOWL** to run in, then
-  **Space / RELEASE** with the needle in the green. Perfect release = the
-  ball lands on your marker, quicker. Poor release = it sprays off target
-  and may be a no-ball.
+- **Bowl & release:** **swipe up** on the pitch (or Space / BOWL) to run
+  in, then **tap the pitch / RELEASE chip** (or Space) with the needle in
+  the green. Perfect release = the ball lands on your marker, quicker.
+  Poor release = it sprays off target and may be a no-ball. Ball speed
+  (km/h) shows on the scorebug after every delivery.
 - Set the batsman up: bouncer then full, wide yorkers at the death, spin
   into a trap field. Bowl too wide and it's a wide; overstep and it's a
   no-ball with a free hit next ball.
+
+### Running & fielding — you decide
+
+When the ball goes into a gap, a short decision window opens before the
+runs are settled:
+
+- **Batting:** tap **RUN!** to push for the extra run or **STAY** to play
+  safe (PC: **R** run / **T** stay; mobile: swipe up = run). Push too hard
+  against good fielding and you can be **run out**.
+- **Fielding:** move your fielder toward the ball (drag/swipe on mobile,
+  arrow keys or WASD on PC), then tap **THROW** (PC: Space) to throw at
+  the stumps. **DIVE** chip (PC: **V**, or double-tap) for the spectacular
+  stop. Better movement + throw timing = fewer runs, more run outs.
+- Vs Computer, the AI takes the other side. Same device: both players act
+  at once (batting player taps RUN/STAY, bowling player fields with keys).
+  Online: each player controls their own side and the host resolves it;
+  no decision in time defaults to stay / AI fielding, so it never stalls.
+
+### Wagon wheel, pitch map & replays
+
+Tap **📊** during a match for the **wagon wheel** (where every scoring
+shot went, both innings) and the **pitch map** (where every delivery
+pitched); both are also shown at the innings break and result.
+Boundaries, wickets and run outs get a slow-motion **replay** from a
+different angle — tap anywhere, press a key, or hit **SKIP REPLAY**.
 
 ### Field settings
 
@@ -124,7 +164,7 @@ rider doesn't.
 Press `C` or the 🎥 button to cycle **Broadcast** (behind the bowler,
 tracks the ball), **Batting** (behind the batsman) and **Wide** views.
 
-Scoring: 0/1/2/3/4/6, wickets (bowled, caught, LBW), wides, no-balls and
+Scoring: 0/1/2/3/4/6, wickets (bowled, caught, LBW, run out), wides, no-balls and
 free hits, innings break with a target, result screen and rematch.
 
 ## How online play works (no backend)
