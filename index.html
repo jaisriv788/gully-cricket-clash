@@ -77,6 +77,7 @@
       <span class="mode-text"><strong>Online Room Code</strong><small>Play a friend anywhere, peer-to-peer</small></span>
     </button>
   </div>
+  <button id="btn-guide-menu" class="btn primary big guide-menu-btn">📖 How to Play — shot combos &amp; controls</button>
   <p class="fineprint">Keyboard on PC · Touch on mobile · Refresh-safe, nothing is stored after you close the tab.</p>
 </section>
 
@@ -205,31 +206,63 @@
   </div>
 </section>
 
-<!-- ============ HELP ============ -->
-<section id="panel-help" class="panel hidden">
-  <h2>How to play</h2>
+<!-- ============ HELP / HOW TO PLAY GUIDE ============ -->
+<section id="panel-help" class="panel guide-panel hidden" role="dialog" aria-label="How to play">
+  <h2>📖 How to Play</h2>
   <div class="help-body">
-    <h3>🏏 Batting — direction, timing, loft</h3>
-    <p>Watch the landing marker and the shrinking timing ring. Play the right shot for the line and length, exactly as the ball reaches you:</p>
+    <h3>🎯 Objective</h3>
+    <p>Outscore your opponent. Each side bats once for the overs/wickets you chose (default 2 overs, 3 wickets — custom allowed). Most runs wins. No sign-up, no backend: online play connects your browsers directly.</p>
+
+    <h3>🏏 Batting — move, footwork, direction, timing</h3>
     <ul>
-      <li><strong>← / A</strong> Off side (cut / cover drive) &nbsp;·&nbsp; <strong>→ / D</strong> Leg side (pull / sweep / flick)</li>
-      <li><strong>↑ / W / Space</strong> Straight drive &nbsp;·&nbsp; <strong>↓ / S</strong> Defend &nbsp;·&nbsp; <strong>L</strong> Leave</li>
-      <li><strong>Hold Shift</strong> (or hold the <strong>LOFT</strong> button) while playing a shot to hit over the top — more sixes, more catches in the deep.</li>
-      <li><strong>Mobile:</strong> tap the shot buttons, or swipe on the pitch in the direction you want to hit.</li>
-      <li>Drive full balls, pull or cut short balls, sweep spin, dig out yorkers. The wrong shot to the wrong ball gets you out.</li>
+      <li><strong>Move in the crease:</strong> hold <strong>A / D</strong> (or hold <strong>◀ ▶</strong> buttons) to shuffle left/right before and during the run-up. Moving <strong>across to the off side (A)</strong> opens the leg-side flick &amp; sweep — but exposes your stumps if you miss a straight ball. <strong>Backing away to leg (D)</strong> opens the off-side cut &amp; drive.</li>
+      <li><strong>Footwork:</strong> hold <strong>W</strong> = front foot (drive full balls), hold <strong>S</strong> = back foot (pull/cut short balls). No footwork key = auto footwork.</li>
+      <li><strong>Shot direction:</strong> press an <strong>arrow key</strong> (8 directions — diagonals are two arrows together, e.g. ↑+←) as the ball reaches you. That press is your timing. <strong>Space</strong> = casual straight shot.</li>
+      <li><strong>Hold Shift</strong> (or hold <strong>LOFT</strong>) = hit over the top: more sixes, more catches in the deep. Hold <strong>E</strong> (or <strong>DEFEND</strong>) = defensive block. <strong>L</strong> = leave.</li>
+      <li><strong>Mobile:</strong> ◀ ▶ move buttons, FRONT/BACK toggles, 8-way shot pad, LOFT/DEFEND/LEAVE buttons — or swipe on the pitch.</li>
     </ul>
-    <h3>🎯 Bowling — line, length, delivery, release</h3>
-    <p>Pick a <strong>line</strong>, a <strong>length</strong> and a <strong>delivery</strong> (fast, yorker, bouncer, spin), optionally a <strong>slower ball</strong> (F), then bowl. During the run-up a <strong>release meter</strong> appears — press <strong>Space</strong> or tap <strong>RELEASE</strong> with the needle in the green for a perfect, quicker ball. A poor release is a loose ball (and may be a no-ball).</p>
-    <p>Keyboard: <strong>1–5</strong> line · <strong>Q W E R</strong> length · <strong>F</strong> slower ball · <strong>Space</strong> bowl / release.</p>
-    <h3>🎥 Camera</h3>
-    <p>Press <strong>C</strong> or the camera button to switch between <strong>Broadcast</strong>, <strong>Batting</strong> (behind the batsman) and <strong>Wide</strong> views.</p>
-    <h3>🌐 Online</h3>
-    <p>Create a room, share the code, your friend joins from any device. The game connects your browsers directly (peer-to-peer) — there is no game server and nothing is stored. If the host closes the tab, the match ends.</p>
-    <h3>💾 Saving</h3>
-    <p>Refreshing the tab restores your match. Closing the tab deletes it completely.</p>
+    <h4>Shot combos — every shot, its keys, and the ball to play it against</h4>
+    <div class="guide-table-wrap"><table class="guide-table" id="guide-shots">
+      <thead><tr><th>Shot</th><th>PC keys</th><th>Touch</th><th>Best against</th></tr></thead>
+      <tbody></tbody>
+    </table></div>
+    <p>Auto footwork (no W/S): arrow alone plays the sensible shot for that direction — ↑ straight drive, ↖ cover drive, ← cut (short) / square drive (full), → pull (short) / flick (full), ↘ sweep vs spin, ↓ defend.</p>
+
+    <h3>🎯 Bowling — placement is in your hands</h3>
+    <ul>
+      <li><strong>Aim marker:</strong> drag the ring on the <strong>pitch pad</strong> (or drag on the pitch itself) to place the ball anywhere — wide outside off to down leg, yorker to bouncer. Arrow keys / WASD nudge it. Line &amp; length buttons are quick presets that move the marker.</li>
+      <li><strong>Delivery:</strong> ⚡ Fast · 🎯 Yorker · ⬆ Bouncer · 🌀 Spin, plus <strong>F / 🐢</strong> slower ball.</li>
+      <li><strong>Release meter:</strong> press <strong>Space / BOWL</strong> to run in, then <strong>Space / RELEASE</strong> with the needle in the green. Perfect release = ball lands on your marker, quicker. Poor release = ball sprays off target and may be a no-ball.</li>
+      <li>Set the batsman up: bouncer then full, wide yorkers at the death, spin into a trap field.</li>
+    </ul>
+
+    <h3>🧭 Field settings</h3>
+    <p>As bowler, pick a field before the match and change it between balls — fielders jog to their spots and the mini-map shows the gaps. Shots into a gap score more; shots at a fielder are dots or catches.</p>
+    <div class="guide-table-wrap"><table class="guide-table" id="guide-fields">
+      <thead><tr><th>Field</th><th>What it does</th><th>Use it when</th></tr></thead>
+      <tbody></tbody>
+    </table></div>
+
+    <h3>🎮 Modes</h3>
+    <ul>
+      <li><strong>Vs Computer:</strong> AI bats, bowls, moves in the crease and sets fields. Easy / Normal / Hard.</li>
+      <li><strong>Same Device:</strong> two players pass &amp; play; a cover screen hides the bowler's aim and field.</li>
+      <li><strong>Online Room Code:</strong> create a room, share the code/link, friend joins from anywhere. Peer-to-peer, no server. If the host closes the tab, the match ends.</li>
+    </ul>
+
+    <h3>🎥 Camera &amp; saving</h3>
+    <p>Press <strong>C</strong> or the 🎥 button: Broadcast → Batting → Wide. Refreshing the tab restores your match exactly; closing the tab deletes everything.</p>
+
+    <h3>💡 Tips</h3>
+    <ul>
+      <li>Watch the landing marker and shrinking timing ring — press the arrow as the ring closes on the ball.</li>
+      <li>Front foot to full balls, back foot to short balls. Wrong footwork gets you out.</li>
+      <li>Check the field map: loft over a close infield, but never loft straight to a boundary rider.</li>
+      <li>Move across before the bowler bowls to unsettle their line — then flick or sweep.</li>
+    </ul>
   </div>
   <div class="panel-actions center">
-    <button id="btn-help-close" class="btn primary">Got it</button>
+    <button id="btn-help-close" class="btn primary big">Got it — play!</button>
   </div>
 </section>
 
@@ -245,54 +278,102 @@
 
 <!-- ============ BOTTOM CONTROLS: BOWLING ============ -->
 <div id="controls-bowling" class="controls hidden">
-  <div class="control-row">
-    <span class="control-label">Line</span>
-    <div class="segmented small" id="bowl-line">
-      <button data-line="-2" class="seg">Wide off</button>
-      <button data-line="-1" class="seg">Off</button>
-      <button data-line="0" class="seg active">Stumps</button>
-      <button data-line="1" class="seg">Leg</button>
-      <button data-line="2" class="seg">Wide leg</button>
+  <div class="bowl-layout">
+    <div class="bowl-main">
+      <div class="control-row">
+        <span class="control-label">Line</span>
+        <div class="segmented small" id="bowl-line">
+          <button data-line="-2" class="seg">Wide off</button>
+          <button data-line="-1" class="seg">Off</button>
+          <button data-line="0" class="seg active">Stumps</button>
+          <button data-line="1" class="seg">Leg</button>
+          <button data-line="2" class="seg">Wide leg</button>
+        </div>
+      </div>
+      <div class="control-row">
+        <span class="control-label">Length</span>
+        <div class="segmented small" id="bowl-length">
+          <button data-length="yorker" class="seg">Yorker</button>
+          <button data-length="full" class="seg">Full</button>
+          <button data-length="good" class="seg active">Good</button>
+          <button data-length="short" class="seg">Short</button>
+        </div>
+      </div>
+      <div class="control-row">
+        <span class="control-label">Ball</span>
+        <div class="segmented small" id="bowl-type">
+          <button data-type="fast" class="seg active">⚡ Fast</button>
+          <button data-type="yorker" class="seg">🎯 Yorker</button>
+          <button data-type="bouncer" class="seg">⬆ Bouncer</button>
+          <button data-type="spin" class="seg">🌀 Spin</button>
+        </div>
+      </div>
+      <div class="control-row">
+        <span class="control-label">Field</span>
+        <div class="segmented small field-seg" id="bowl-field"></div>
+      </div>
+      <div class="control-row bowl-actions">
+        <button id="btn-slower" class="btn ghost slower-btn" aria-pressed="false" title="Slower ball (F)">🐢 Slower</button>
+        <span id="aim-readout" class="aim-readout">Aim: good length, stumps</span>
+        <button id="btn-bowl" class="btn primary bowl-btn">BOWL ▶</button>
+      </div>
+    </div>
+    <div class="bowl-side">
+      <div class="aim-pad-wrap">
+        <div class="side-label">🎯 Drag to place the ball</div>
+        <div id="aim-pad" role="slider" aria-label="Ball placement aim pad" tabindex="0">
+          <div class="aim-crease aim-crease-top"></div>
+          <div class="aim-crease aim-crease-bottom"></div>
+          <div class="aim-stumps"></div>
+          <div id="aim-marker"></div>
+        </div>
+        <div class="aim-pad-caption"><span>wide off</span><span>yorker ↓ · bouncer ↑</span><span>leg</span></div>
+      </div>
+      <div class="field-map-wrap">
+        <div class="side-label" id="field-map-label">🧭 Field</div>
+        <canvas id="field-map" width="132" height="132" aria-label="Field setting map"></canvas>
+      </div>
     </div>
   </div>
-  <div class="control-row">
-    <span class="control-label">Length</span>
-    <div class="segmented small" id="bowl-length">
-      <button data-length="yorker" class="seg">Yorker</button>
-      <button data-length="full" class="seg">Full</button>
-      <button data-length="good" class="seg active">Good</button>
-      <button data-length="short" class="seg">Short</button>
-    </div>
-  </div>
-  <div class="control-row">
-    <span class="control-label">Ball</span>
-    <div class="segmented small" id="bowl-type">
-      <button data-type="fast" class="seg active">⚡ Fast</button>
-      <button data-type="yorker" class="seg">🎯 Yorker</button>
-      <button data-type="bouncer" class="seg">⬆ Bouncer</button>
-      <button data-type="spin" class="seg">🌀 Spin</button>
-    </div>
-    <button id="btn-slower" class="btn ghost slower-btn" aria-pressed="false" title="Slower ball (F)">🐢 Slower</button>
-    <button id="btn-bowl" class="btn primary bowl-btn">BOWL ▶</button>
-  </div>
-  <p class="controls-hint">Keys: 1–5 line · Q/W/E/R length · F slower ball · Space to bowl, Space again to release in the green</p>
+  <p class="controls-hint">Drag the aim ring / WASD or arrows nudge aim · 1–5 line · Q/W/E/R length · G field · F slower · Space bowl &amp; release</p>
 </div>
 
 <!-- ============ BOTTOM CONTROLS: BATTING ============ -->
 <div id="controls-batting" class="controls hidden">
-  <p id="batting-prompt" class="controls-prompt">Get ready… play your shot as the ball reaches you!</p>
-  <div class="shot-row">
-    <button class="shot-btn" data-shot="off"><span>←</span>Off side</button>
-    <button class="shot-btn main" data-shot="straight"><span>↑</span>Straight</button>
-    <button class="shot-btn" data-shot="leg"><span>→</span>Leg side</button>
-    <button class="shot-btn defend" data-shot="defend"><span>↓</span>Defend</button>
-    <button class="shot-btn leave" data-shot="leave"><span>✋</span>Leave</button>
+  <p id="batting-prompt" class="controls-prompt">Move in the crease with A/D, then play your shot as the ball reaches you!</p>
+  <div class="bat-layout">
+    <div class="bat-cluster bat-left">
+      <div class="move-row">
+        <button id="btn-move-left" class="move-btn" aria-label="Move across to off side (hold)">◀<small>across</small></button>
+        <button id="btn-move-right" class="move-btn" aria-label="Back away to leg side (hold)">▶<small>back away</small></button>
+      </div>
+      <div class="crease-meter" aria-hidden="true">
+        <div class="crease-stumps"></div>
+        <div id="crease-dot"></div>
+      </div>
+      <div class="foot-row">
+        <button id="btn-foot-front" class="foot-btn" aria-pressed="false">FRONT<small>W</small></button>
+        <button id="btn-foot-back" class="foot-btn" aria-pressed="false">BACK<small>S</small></button>
+      </div>
+    </div>
+    <div class="shot-pad" role="group" aria-label="Shot direction pad">
+      <button class="pad-btn" data-dir="NW" aria-label="Cover drive / back-foot punch">↖</button>
+      <button class="pad-btn" data-dir="N" aria-label="Straight drive">↑</button>
+      <button class="pad-btn" data-dir="NE" aria-label="On drive / hook">↗</button>
+      <button class="pad-btn" data-dir="W" aria-label="Cut / square drive">←</button>
+      <button class="pad-btn pad-centre" data-dir="SPACE" aria-label="Casual straight shot">🏏</button>
+      <button class="pad-btn" data-dir="E" aria-label="Pull / flick">→</button>
+      <button class="pad-btn" data-dir="SW" aria-label="Reverse sweep">↙</button>
+      <button class="pad-btn" data-dir="S" aria-label="Dig out / late cut">↓</button>
+      <button class="pad-btn" data-dir="SE" aria-label="Sweep / fine glance">↘</button>
+    </div>
+    <div class="bat-cluster bat-right">
+      <button id="btn-loft" class="loft-btn" aria-pressed="false">🚀 LOFT<small>hold Shift</small></button>
+      <button id="btn-defend" class="defend-btn" aria-pressed="false">🛡️ DEFEND<small>hold E</small></button>
+      <button id="btn-leave" class="leave-btn">✋ LEAVE<small>L</small></button>
+    </div>
   </div>
-  <div class="loft-row">
-    <button id="btn-loft" class="loft-btn" aria-pressed="false">🚀 HOLD TO LOFT</button>
-    <span class="loft-hint">hold + play a shot = hit over the top</span>
-  </div>
-  <p class="controls-hint">Keys: ← ↑ → ↓ or A W D S · Space = straight · L = leave · hold Shift = loft · C = camera · or swipe on the pitch</p>
+  <p class="controls-hint">A/D move in crease · hold W front foot / S back foot · arrows = shot (diagonals = 2 arrows) · Space straight · Shift loft · E defend · L leave</p>
 </div>
 
 <!-- ============ BOTTOM CONTROLS: WAITING / STATUS ============ -->

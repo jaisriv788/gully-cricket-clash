@@ -85,6 +85,9 @@
       ballSeq: 0,                     // increments every delivery (sync / dedupe)
       version: 1,                     // increments every state change (online sync)
       lastOutcome: null,
+      fieldByTeam: [settings.fieldPreset || 'balanced', settings.fieldPreset || 'balanced'],
+      fieldPreset: settings.fieldPreset || 'balanced', // current bowling side's field
+      creaseX: 0,                     // striker's crease position (synced online)
       result: null,                   // {winner:0|1|null, text}
       muted: !!settings.muted
     };
@@ -101,6 +104,7 @@
                  type:'fast'|'yorker'|'bouncer'|'spin',
                  slower?:bool, release?:0..1 (release-meter quality) } */
   GCC.deliveryProfile = function (d) {
+    d = GCC.normalizeDelivery ? GCC.normalizeDelivery(d) : d;
     var duration, difficulty;
     switch (d.type) {
       case 'spin':    duration = 1520; difficulty = 0.12; break;
@@ -111,8 +115,18 @@
     if (d.length === 'yorker') { duration -= 40; difficulty += 0.05; }
     if (d.length === 'short')  { duration += 60; difficulty += 0.03; }
     if (d.length === 'full')   { difficulty -= 0.03; }
-    // A wide line is harder to reach but easier to leave.
-    difficulty += Math.abs(d.line) * 0.035;
+    // Continuous placement: very full / very short and balls attacking
+    // the stumps are harder; wide balls are harder to reach.
+    if (typeof d.aimY === 'number') {
+      difficulty += Math.abs(d.aimY - 0.5) * 0.04;
+      duration += Math.round((d.aimY - 0.5) * 90);
+    }
+    if (typeof d.aimX === 'number') {
+      difficulty += Math.abs(d.aimX) * 0.05;
+      if (Math.abs(d.aimX) < 0.14) difficulty += 0.02; // at the stumps
+    } else {
+      difficulty += Math.abs(d.line) * 0.035;
+    }
     // Slower ball: arrives later than the batsman expects.
     if (d.slower) { duration += 300; difficulty += 0.045; }
     // Release-meter quality: a perfect release is quicker and harder to
@@ -133,49 +147,74 @@
   /* Which shot the batsman is playing, and how suitable it is for this
      delivery. Real cricket logic: drive full balls, pull/cut short balls,
      sweep spin, dig out yorkers, don't hit across the line. */
-  GCC.shotSuitability = function (delivery, direction, loft) {
-    var d = delivery;
-    var name, score = 0;
-    var ideal = idealDirection(d.line);
-    if (direction === 'defend') {
-      name = d.type === 'bouncer' ? 'Duck / block' : 'Defensive block';
-      score = 0.03;
-      if (d.length === 'yorker' || d.type === 'yorker') score += 0.1;
+  /* Suitability of a named shot combo for this delivery, crease
+     position and field. Accepts a legacy direction string or a shot
+     object {shotId|foot+dir, loft, creaseX}. opts: {field, creaseX}. */
+  GCC.shotSuitability = function (delivery, shotInput, loft, opts) {
+    opts = opts || {};
+    var d = GCC.normalizeDelivery(delivery || {});
+    var shot = typeof shotInput === 'string'
+      ? GCC.normalizeShot({ direction: shotInput, loft: loft }, d)
+      : GCC.normalizeShot(Object.assign({}, shotInput, { loft: loft != null ? loft : shotInput && shotInput.loft }), d);
+    if (!shot) return { name: 'No shot', score: 0 };
+    var creaseX = GCC.clamp(
+      typeof opts.creaseX === 'number' ? opts.creaseX : (shot.creaseX || 0),
+      GCC.CREASE_MIN, GCC.CREASE_MAX);
+    if (shot.id === 'leave') return { name: 'Leave', score: 0, shotId: 'leave', sector: 180 };
+    var score = 0;
+    if (shot.id === 'defend') {
+      score = 0.05;
+      if (d.length === 'yorker') score += 0.1;
       if (d.type === 'spin') score += 0.04;
-      if (d.type === 'bouncer') score -= 0.02;
-      return { name: name, score: score };
-    }
-    if (direction === 'leave') return { name: 'Leave', score: 0 };
-    if (direction === 'off') {
-      name = (d.length === 'short' || d.type === 'bouncer') ? 'Cut shot'
-        : d.length === 'full' ? 'Cover drive' : 'Square drive';
-    } else if (direction === 'leg') {
-      name = (d.length === 'short' || d.type === 'bouncer') ? (loft ? 'Hook shot' : 'Pull shot')
-        : d.type === 'spin' ? 'Sweep shot'
-        : d.length === 'full' ? 'Flick off the pads' : 'Worked to leg';
+      if (d.type === 'bouncer') score -= 0.03;
+      if (Math.abs(d.aimX) < 0.15) score += 0.04; // straight ball, dead bat
     } else {
-      name = (d.length === 'yorker' || d.type === 'yorker') ? 'Dig out'
-        : d.length === 'full' ? 'Straight drive'
-        : d.line >= 1 ? 'On drive' : 'Straight drive';
+      // Length match: the heart of shot selection.
+      var lengths = shot.lengths || [];
+      if (lengths.indexOf(d.length) >= 0) score += 0.15;
+      else if ((d.length === 'good' && lengths.indexOf('full') >= 0) ||
+               (d.length === 'full' && lengths.indexOf('good') >= 0) ||
+               (d.length === 'good' && lengths.indexOf('short') >= 0)) score += 0.02;
+      else score -= 0.17;
+      // Line match.
+      var ballSide = d.aimX < -0.14 ? 'off' : d.aimX > 0.14 ? 'leg' : 'straight';
+      if (shot.line === 'any') score += 0.01;
+      else if (shot.line === ballSide) score += 0.09;
+      else if (shot.line === 'straight' || ballSide === 'straight') score -= 0.03;
+      else score -= 0.16; // hitting across the line to the wrong side
+      // Delivery-type matchups.
+      if (d.type === 'spin') {
+        if (shot.id === 'sweep' || shot.id === 'reverse-sweep') score += 0.1;
+        else if (shot.id === 'cut' || shot.id === 'pull' || shot.id === 'hook') score -= 0.08;
+        else if (shot.foot === 'front') score += 0.04;
+      }
+      if (d.type === 'bouncer') {
+        if (shot.id === 'hook' || shot.id === 'pull') score += 0.08;
+        else if (shot.foot === 'front') score -= 0.14;
+      }
+      if (d.type === 'yorker' || d.length === 'yorker') {
+        score += shot.id === 'dig-out' ? 0.08 : shot.id === 'flick' ? -0.04 : -0.12;
+      }
+      score -= shot.risk || 0;
+      // Crease position: across to off opens the leg side but cramps
+      // off-side shots and exposes the stumps; backing away to leg
+      // opens the off side but makes leg balls harder to reach.
+      var legShot = shot.sector > 24, offShot = shot.sector < -24;
+      if (creaseX < -0.2) {
+        if (legShot) score += Math.min(0.1, -creaseX * 0.14);
+        if (offShot) score -= Math.min(0.07, -creaseX * 0.09);
+        if (Math.abs(d.aimX) < 0.18) score -= 0.06; // stumps exposed
+      } else if (creaseX > 0.2) {
+        if (offShot) score += Math.min(0.1, creaseX * 0.14);
+        if (legShot) score -= Math.min(0.08, creaseX * 0.11);
+      }
+      if (shot.loft) score += score > 0.08 ? 0.03 : -0.06;
     }
-    if (direction === ideal) score += 0.08;
-    else if (direction === 'straight') score += 0.015;
-    else score -= 0.17; // hitting across the line to the wrong side
-    if (d.length === 'yorker' || d.type === 'yorker') {
-      score += direction === 'straight' ? 0.03 : -0.15;
-    } else if (d.length === 'full') {
-      score += direction === 'straight' ? 0.1 : 0.07;
-    } else if (d.length === 'short' || d.type === 'bouncer') {
-      score += direction === 'leg' ? 0.12 : direction === 'off' ? 0.08 : -0.17;
-    } else { // good length: respect it
-      score += direction === ideal ? 0.03 : -0.03;
-    }
-    if (d.type === 'spin') {
-      score += direction === 'leg' ? 0.1 : direction === 'straight' ? 0.05 : 0.01;
-    }
-    if (Math.abs(d.line) === 2 && direction === ideal) score += 0.05;
-    if (loft) score += score > 0.05 ? 0.03 : -0.05; // lofting the wrong ball is reckless
-    return { name: name, score: GCC.clamp(score, -0.3, 0.24) };
+    var field = GCC.fieldEffect(opts.field || d.field || 'balanced', shot.sector, !!shot.loft);
+    return {
+      name: shot.name, score: GCC.clamp(score, -0.38, 0.3),
+      shotId: shot.id, sector: shot.sector, field: field, creaseX: creaseX
+    };
   };
 
   GCC.timingLabel = function (timing) {
@@ -208,27 +247,42 @@
                commentary, shotName, timingLabel, suitability } */
   GCC.computeOutcome = function (delivery, shot, opts) {
     opts = opts || {};
+    delivery = GCC.normalizeDelivery(delivery);
     var profile = GCC.deliveryProfile(delivery);
     var rng = Math.random;
+    var nshot = shot ? GCC.normalizeShot(shot, delivery) : null;
+    var creaseX = GCC.clamp(
+      typeof opts.creaseX === 'number' ? opts.creaseX : (nshot ? nshot.creaseX || 0 : 0),
+      GCC.CREASE_MIN, GCC.CREASE_MAX);
+    var suit = nshot
+      ? GCC.shotSuitability(delivery, nshot, nshot.loft, { field: opts.field || delivery.field, creaseX: creaseX })
+      : null;
     var out = {
       runs: 0, wicket: false, dismissal: null, extra: null, legal: true,
       quality: 0, banner: null, commentary: '',
-      shotName: shot ? GCC.shotSuitability(delivery, shot.direction, shot.loft).name : 'No shot',
-      timingLabel: shot && shot.direction !== 'leave' ? GCC.timingLabel(shot.timing || 0) : null,
-      suitability: shot ? GCC.shotSuitability(delivery, shot.direction, shot.loft).score : 0,
-      loft: !!(shot && shot.loft)
+      shotName: nshot ? suit.name : 'No shot',
+      shotId: nshot ? nshot.id : null,
+      shotFoot: nshot ? nshot.foot : null,
+      shotDir: nshot ? nshot.dir : null,
+      sector: nshot ? nshot.sector : null,
+      creaseX: creaseX,
+      fieldPreset: opts.field || delivery.field || 'balanced',
+      timingLabel: nshot && nshot.id !== 'leave' ? GCC.timingLabel(nshot.timing || 0) : null,
+      suitability: suit ? suit.score : 0,
+      loft: !!(nshot && nshot.loft)
     };
+    shot = nshot;
 
-    var isWideLine = Math.abs(delivery.line) === 2;
+    var isWideLine = GCC.isWideAim(delivery.aimX);
 
     /* --- No shot offered / deliberate leave --- */
-    if (!shot || shot.direction === 'leave') {
+    if (!shot || shot.id === 'leave') {
       if (isWideLine) {
         out.extra = 'wide'; out.legal = false; out.runs = 1;
         out.banner = 'WIDE'; out.commentary = GCC.pick(COMMENTARY.wide);
         return finish(out, delivery, opts);
       }
-      if (delivery.line === 0) {
+      if (GCC.hittingStumps(delivery.aimX, delivery.aimY)) {
         // Straight ball, no shot: usually fatal.
         var pOut = delivery.type === 'spin' ? 0.55 : 0.8;
         if (delivery.length === 'yorker') pOut = 0.9;
@@ -251,9 +305,10 @@
     var timingScore = Math.exp(-Math.pow(shot.timing / timingWindow, 2)); // 1 = perfect
     // The slower ball deceives: swinging early at it is punished extra.
     if (delivery.slower && shot.timing < -70) timingScore *= 0.72;
-    var matchup = out.suitability * 0.78;
+    var matchup = out.suitability * 0.64;
 
-    var quality = timingScore + matchup - profile.difficulty + GCC.rand(-0.045, 0.045);
+    var fieldBonus = suit && suit.field ? suit.field.bonus : 0;
+    var quality = timingScore + matchup - profile.difficulty + fieldBonus * 0.55 + GCC.rand(-0.045, 0.045);
     quality = GCC.clamp(quality, -0.2, 1.15);
     out.quality = quality;
 
@@ -264,8 +319,8 @@
       return finish(out, delivery, opts);
     }
 
-    if (shot.direction === 'defend') {
-      if (quality < 0.18 && delivery.line === 0 && rng() < 0.55) {
+    if (shot.id === 'defend') {
+      if (quality < 0.18 && GCC.hittingStumps(delivery.aimX, delivery.aimY) && rng() < 0.55) {
         out.wicket = true; out.dismissal = delivery.type === 'spin' ? 'lbw' : 'bowled';
         out.banner = 'WICKET!'; out.commentary = GCC.pick(COMMENTARY[out.dismissal]);
       } else if (quality > 0.72 && rng() < 0.5) {
@@ -280,6 +335,7 @@
        caught-in-the-deep risk when the contact is not clean. */
     var r = rng();
     var loft = !!shot.loft;
+    var catchBoost = suit && suit.field ? suit.field.catchRisk : 0;
     if (quality >= 0.99) {
       var canSix = delivery.length !== 'yorker' &&
         (loft || shot.direction === 'straight' || shot.direction === 'leg');
@@ -293,14 +349,14 @@
       if (Math.abs(shot.timing) < 60 && (loft || shot.direction !== 'off') &&
           delivery.length !== 'yorker' && r < launchP) {
         out.runs = 6; out.banner = 'SIX!'; out.commentary = GCC.pick(COMMENTARY.six);
-      } else if (loft && r < launchP + 0.1) {
+      } else if (loft && r < launchP + 0.1 + catchBoost) {
         out.wicket = true; out.dismissal = 'caught';
         out.banner = 'WICKET!'; out.commentary = 'Launched it… but not enough! Caught in the deep!';
       } else if (r < 0.72) { out.runs = 4; out.banner = 'FOUR!'; out.commentary = GCC.pick(COMMENTARY.four); }
       else if (r < 0.9) { out.runs = 2; out.commentary = GCC.pick(COMMENTARY.runs); }
       else { out.runs = 3; out.commentary = 'Chased down just inside the rope — three runs!'; }
     } else if (quality >= 0.68) {
-      if (loft && r < 0.2) {
+      if (loft && r < 0.2 + catchBoost) {
         out.wicket = true; out.dismissal = 'caught';
         out.banner = 'WICKET!'; out.commentary = 'Skied the lofted shot — taken in the deep!';
       } else {
@@ -308,7 +364,7 @@
         out.commentary = GCC.pick(COMMENTARY.runs);
       }
     } else if (quality >= 0.5) {
-      if (loft && r < 0.3) {
+      if (loft && r < 0.3 + catchBoost) {
         out.wicket = true; out.dismissal = 'caught';
         out.banner = 'WICKET!'; out.commentary = GCC.pick(COMMENTARY.caught);
       } else {
@@ -316,7 +372,7 @@
         out.commentary = out.runs ? GCC.pick(COMMENTARY.runs) : GCC.pick(COMMENTARY.dot);
       }
     } else if (quality >= 0.34) {
-      if (r < (loft ? 0.34 : 0.16)) {
+      if (r < (loft ? 0.34 : 0.16) + catchBoost) {
         out.wicket = true; out.dismissal = 'caught';
         out.banner = 'WICKET!'; out.commentary = GCC.pick(COMMENTARY.caught);
       } else {
@@ -326,10 +382,13 @@
     } else {
       // Poor contact: big wicket risk.
       var pWicket = quality < 0.12 ? 0.62 : 0.42;
-      if (delivery.line === 0 && shot.direction !== 'straight') pWicket += 0.12;
+      if (GCC.hittingStumps(delivery.aimX, delivery.aimY) && shot.direction !== 'straight') pWicket += 0.12;
+      if (creaseX < -0.3 && Math.abs(delivery.aimX) < 0.22) pWicket += 0.14; // moved across, stumps exposed
+      if (shot.id === 'reverse-sweep') pWicket += 0.12;
       if (r < pWicket) {
         out.wicket = true;
-        out.dismissal = (delivery.line === 0 && Math.abs(shot.timing) > 200) ? 'bowled' : 'caught';
+        out.dismissal = (GCC.hittingStumps(delivery.aimX, delivery.aimY) && Math.abs(shot.timing) > 200)
+          ? (delivery.type === 'spin' && creaseX < -0.2 ? 'lbw' : 'bowled') : 'caught';
         out.banner = 'WICKET!'; out.commentary = GCC.pick(COMMENTARY[out.dismissal]);
       } else {
         out.runs = 0;
@@ -378,7 +437,9 @@
     state.lastOutcome = {
       runs: outcome.runs, wicket: outcome.wicket, dismissal: outcome.dismissal,
       extra: outcome.extra, commentary: outcome.commentary, banner: outcome.banner,
-      shotName: outcome.shotName || null, timingLabel: outcome.timingLabel || null
+      shotName: outcome.shotName || null, timingLabel: outcome.timingLabel || null,
+      shotId: outcome.shotId || null, sector: outcome.sector,
+      fieldPreset: outcome.fieldPreset || state.fieldPreset || 'balanced'
     };
 
     var chip = outcome.extra === 'wide' ? 'wd'
@@ -445,44 +506,371 @@
     state.runs = 0; state.wickets = 0; state.balls = 0;
     state.overBalls = []; state.freeHit = false; state._clearChipsNextBall = false;
     state.phase = 'playing';
+    state.creaseX = 0;
+    if (state.fieldByTeam) state.fieldPreset = state.fieldByTeam[GCC.bowlingIndex(state)];
     state.version += 1;
     return state;
   };
 
-  /* ---------------- AI ---------------- */
-  GCC.aiDelivery = function (state) {
-    var diff = state.difficulty;
-    var types = diff === 'hard'
-      ? ['fast', 'fast', 'yorker', 'yorker', 'bouncer', 'spin']
-      : diff === 'easy'
-        ? ['fast', 'fast', 'fast', 'spin', 'spin', 'bouncer']
-        : ['fast', 'fast', 'yorker', 'bouncer', 'spin', 'spin'];
-    var type = GCC.pick(types);
-    // Defending a small target late: bowl more yorkers.
-    if (state.innings === 2 && GCC.runsNeeded(state) != null &&
-        GCC.runsNeeded(state) <= 12 && GCC.ballsLeft(state) <= 6 && Math.random() < 0.45) {
-      type = 'yorker';
-    }
-    var line = GCC.pick([-1, -1, 0, 0, 0, 1, 1, 2, -2]);
-    if (diff === 'easy' && Math.random() < 0.3) line = GCC.pick([-2, 2, 1, -1]); // more hittable/wide
-    var length = type === 'yorker' ? 'yorker'
-      : type === 'bouncer' ? 'short'
-      : type === 'spin' ? GCC.pick(['full', 'good', 'good'])
-      : GCC.pick(['good', 'good', 'full', 'short']);
-    // Release quality + the occasional slower ball, by difficulty.
-    var relMean = diff === 'hard' ? 0.82 : diff === 'easy' ? 0.52 : 0.68;
-    var release = GCC.clamp(GCC.gauss(relMean, 0.16), 0.08, 0.99);
-    var slower = (type === 'fast' || type === 'yorker') &&
-      Math.random() < (diff === 'hard' ? 0.2 : 0.12);
-    return { line: line, length: length, type: type, release: release, slower: slower };
+  GCC.setFieldPreset = function (state, presetId) {
+    var preset = GCC.fieldPresetById(presetId);
+    if (!state.fieldByTeam) state.fieldByTeam = ['balanced', 'balanced'];
+    state.fieldByTeam[GCC.bowlingIndex(state)] = preset.id;
+    state.fieldPreset = preset.id;
+    state.version += 1;
+    return preset.id;
   };
 
+
+  /* ================= V3: aim, crease, shot combos, fields =================
+     Aim coordinates (bowler placement, in the bowler's hands):
+       aimX: metres from the stumps, -0.85 (wide outside off) .. +0.85 (down leg)
+       aimY: 0 = yorker at the toes, 0.25 full, 0.5 good length, 0.8 short, 1 = bouncer
+     Crease position (batsman movement):
+       creaseX: metres from normal guard, negative = moved across to the
+       off side (A / ◀), positive = backed away to the leg side (D / ▶). */
+  GCC.AIM_X_MIN = -0.85; GCC.AIM_X_MAX = 0.85;
+  GCC.CREASE_MIN = -0.85; GCC.CREASE_MAX = 0.75;
+  GCC.lengthFromAimY = function (aimY) {
+    return aimY < 0.14 ? 'yorker' : aimY < 0.38 ? 'full' : aimY < 0.68 ? 'good' : 'short';
+  };
+  GCC.lineFromAimX = function (aimX) {
+    return GCC.clamp(Math.round(aimX / 0.27), -2, 2);
+  };
+  GCC.aimFromLineLength = function (line, length) {
+    var aimY = length === 'yorker' ? 0.05 : length === 'full' ? 0.27
+      : length === 'short' ? 0.84 : 0.52;
+    return { aimX: GCC.clamp((line || 0) * 0.27, GCC.AIM_X_MIN, GCC.AIM_X_MAX), aimY: aimY };
+  };
+  GCC.normalizeDelivery = function (d) {
+    d = d || {};
+    var out = {
+      line: d.line, length: d.length, type: d.type || 'fast',
+      slower: !!d.slower, release: d.release,
+      aimX: (typeof d.aimX === 'number') ? d.aimX : null,
+      aimY: (typeof d.aimY === 'number') ? d.aimY : null,
+      intendedAimX: d.intendedAimX, intendedAimY: d.intendedAimY,
+      field: d.field || null
+    };
+    if (out.aimX == null || out.aimY == null) {
+      var aim = GCC.aimFromLineLength(out.line || 0, out.length || 'good');
+      if (out.aimX == null) out.aimX = aim.aimX;
+      if (out.aimY == null) out.aimY = aim.aimY;
+    }
+    out.aimX = GCC.clamp(out.aimX, GCC.AIM_X_MIN - 0.25, GCC.AIM_X_MAX + 0.25);
+    out.aimY = GCC.clamp(out.aimY, -0.05, 1.08);
+    out.line = GCC.lineFromAimX(out.aimX);
+    out.length = GCC.lengthFromAimY(out.aimY);
+    return out;
+  };
+  GCC.deliveryFromAim = function (aimX, aimY, type, slower) {
+    return GCC.normalizeDelivery({
+      aimX: GCC.clamp(aimX, GCC.AIM_X_MIN, GCC.AIM_X_MAX),
+      aimY: GCC.clamp(aimY, 0, 1),
+      type: type || 'fast', slower: !!slower
+    });
+  };
+  /* Release-meter accuracy = deviation from the bowler's aim marker.
+     A perfect release hits the marker; a poor one sprays the ball. */
+  GCC.applyReleaseDeviation = function (delivery, release) {
+    var d = GCC.normalizeDelivery(delivery);
+    var q = GCC.clamp(typeof release === 'number' ? release : 0.72, 0, 1);
+    d.intendedAimX = d.aimX; d.intendedAimY = d.aimY;
+    d.release = q;
+    var sigmaX = (1 - q) * 0.34, sigmaY = (1 - q) * 0.3;
+    if (q >= 0.95) { sigmaX *= 0.25; sigmaY *= 0.25; }
+    d.aimX = GCC.clamp(d.aimX + GCC.gauss(0, sigmaX), GCC.AIM_X_MIN - 0.3, GCC.AIM_X_MAX + 0.3);
+    d.aimY = GCC.clamp(d.aimY + GCC.gauss(0, sigmaY), -0.06, 1.1);
+    d.line = GCC.lineFromAimX(d.aimX);
+    d.length = GCC.lengthFromAimY(d.aimY);
+    return d;
+  };
+  GCC.isWideAim = function (aimX) { return Math.abs(aimX) > 0.52; };
+  GCC.hittingStumps = function (aimX, aimY) {
+    return Math.abs(aimX) < 0.17 && aimY < 0.92;
+  };
+
+  /* ---------------- Field presets ----------------
+     Positions are metres in scene space (striker z=-9, bowler z=+10,
+     off side -X). Eight movable fielders: slip + 7 outfielders
+     (the keeper stays behind the stumps). Sector angle is measured
+     from the striker: 0 = straight, negative = off side,
+     positive = leg side, ±180 = behind the keeper. */
+  function fp(name, x, z) { return { name: name, x: x, z: z }; }
+  GCC.FIELD_PRESETS = [
+    {
+      id: 'attacking', name: 'Attacking', icon: '⚔️',
+      desc: 'Slips, gully and close catchers. More wickets, more gaps to score through.',
+      bestFor: 'New batsman, defending a small target, early overs',
+      positions: [fp('1st slip', -2.3, -12.4), fp('gully', -8.5, -11), fp('point', -17, -7),
+        fp('cover', -15, 1), fp('mid-off', -8, 13), fp('mid-on', 8, 13),
+        fp('midwicket', 16, 0), fp('short leg', 4.5, -7.5)]
+    },
+    {
+      id: 'balanced', name: 'Balanced', icon: '⚖️',
+      desc: 'A slip and a ring of infielders with boundary cover behind square.',
+      bestFor: 'Default field for most of the match',
+      positions: [fp('slip', -2.4, -12.3), fp('point', -23, -8), fp('cover', -19, 1),
+        fp('mid-off', -9, 15), fp('mid-on', 9, 15), fp('midwicket', 19, 1),
+        fp('square leg', 23, -8), fp('fine leg', 14, -21)]
+    },
+    {
+      id: 'defensive', name: 'Defensive', icon: '🛡️',
+      desc: 'Boundary riders everywhere. Stops fours, gives away easy singles.',
+      bestFor: 'Batsman is set and scoring freely, protecting a big total',
+      positions: [fp('third man', -20, -30), fp('deep point', -40, -12), fp('deep cover', -38, 10),
+        fp('long-off', -14, 42), fp('long-on', 14, 42), fp('deep midwicket', 38, 10),
+        fp('deep square leg', 40, -12), fp('fine leg', 20, -32)]
+    },
+    {
+      id: 'spin-trap', name: 'Spin Trap', icon: '🕸️',
+      desc: 'Close catchers round the bat for spin: slip, leg slip, short leg, silly point.',
+      bestFor: 'Bowling spin, batsman sweeping or padding up',
+      positions: [fp('slip', -2.2, -12.2), fp('leg slip', 2.6, -12.2), fp('silly point', -4.2, -6.2),
+        fp('short leg', 4.2, -6.8), fp('cover', -16, 0), fp('mid-off', -8, 14),
+        fp('mid-on', 8, 14), fp('midwicket', 17, 0)]
+    },
+    {
+      id: 'pace-bounce', name: 'Pace & Bounce', icon: '🚀',
+      desc: 'Deep square leg and fine leg for the pull/hook, third man for the cut.',
+      bestFor: 'Bouncers and short-pitched pace bowling',
+      positions: [fp('slip', -2.4, -12.6), fp('gully', -10, -11.5), fp('third man', -22, -28),
+        fp('cover', -18, 1), fp('mid-off', -9, 15), fp('mid-on', 9, 15),
+        fp('deep square leg', 38, -10), fp('fine leg', 22, -30)]
+    },
+    {
+      id: 'death', name: 'Death Overs', icon: '💀',
+      desc: 'Straight boundaries protected, deep cover and midwicket back for the big shots.',
+      bestFor: 'Final overs, wide yorkers, batsman swinging hard',
+      positions: [fp('third man', -24, -30), fp('deep point', -42, -8), fp('deep cover', -36, 16),
+        fp('long-off', -11, 46), fp('long-on', 11, 46), fp('deep midwicket', 36, 16),
+        fp('deep square leg', 40, -10), fp('fine leg', 18, -34)]
+    }
+  ];
+  GCC.fieldPresetById = function (id) {
+    for (var i = 0; i < GCC.FIELD_PRESETS.length; i++) {
+      if (GCC.FIELD_PRESETS[i].id === id) return GCC.FIELD_PRESETS[i];
+    }
+    return GCC.FIELD_PRESETS[1]; // balanced
+  };
+  GCC.sectorOfPosition = function (pos) {
+    // Angle from striker (0,-9): 0 straight, - off, + leg.
+    return Math.atan2(pos.x, pos.z + 9) * 180 / Math.PI;
+  };
+  /* How the field affects a shot into a sector: gap = bonus,
+     fielder in the way = penalty (close catcher also raises catch risk). */
+  GCC.fieldEffect = function (presetId, sector, loft) {
+    var preset = GCC.fieldPresetById(presetId);
+    var best = null;
+    preset.positions.forEach(function (pos) {
+      var ang = GCC.sectorOfPosition(pos);
+      var diff = Math.abs(((sector - ang + 540) % 360) - 180);
+      var depth = Math.hypot(pos.x, pos.z + 9);
+      var score = diff + Math.max(0, depth - 46) * 0.35;
+      if (!best || score < best.score) best = { diff: diff, depth: depth, score: score, name: pos.name };
+    });
+    // Keeper covers straight behind.
+    var keeperDiff = Math.abs(((sector - 180 + 540) % 360) - 180);
+    if (keeperDiff < 14) best = { diff: keeperDiff, depth: 4, score: keeperDiff, name: 'keeper' };
+    var bonus, catchRisk = 0;
+    if (best.diff < 11 && best.depth < 13) {
+      // Close catcher (slip/short leg): danger if mistimed, but a clean
+      // ground shot races past them to the rope.
+      bonus = loft ? -0.09 : -0.03; catchRisk = loft ? 0.15 : 0.09;
+    } else if (best.diff < 11 && best.depth < 28) {
+      bonus = -0.1; catchRisk = loft ? 0.15 : 0.09;
+    } else if (best.diff < 15) {
+      bonus = best.depth >= 34 ? -0.06 : -0.08; catchRisk = loft ? 0.1 : 0.05;
+    } else if (best.diff < 20) { bonus = -0.015; catchRisk = loft ? 0.04 : 0.015; }
+    else if (best.diff > 38) { bonus = 0.11; }
+    else if (best.diff > 29) { bonus = 0.07; }
+    else if (best.diff > 23) { bonus = 0.03; }
+    else bonus = 0;
+    // Lofting over a close infield is rewarded; lofting to a boundary
+    // rider is not. This is what makes attacking vs defensive fields
+    // play differently.
+    if (loft && best.depth < 28 && best.diff >= 11) bonus += 0.06;
+    if (loft && best.depth >= 34 && best.diff < 24) bonus -= 0.035;
+    return { bonus: bonus, catchRisk: catchRisk, nearest: best.name, gap: best.diff };
+  };
+
+  /* ---------------- Shot combos (EA Cricket style) ----------------
+     Hold W = front foot, hold S = back foot, arrow = direction.
+     dir is the 8-way arrow direction; sector is where the ball goes. */
+  function combo(id, name, foot, dir, keys, touch, best, sector, lengths, line, risk) {
+    return {
+      id: id, name: name, foot: foot, dir: dir, keys: keys, touch: touch,
+      best: best, sector: sector, lengths: lengths, line: line, risk: risk || 0
+    };
+  }
+  GCC.SHOT_COMBOS = [
+    combo('straight-drive', 'Straight drive', 'front', 'N', 'W + ↑', 'FRONT + ↑', 'Full or good length, straight', 0, ['full', 'good'], 'straight'),
+    combo('cover-drive', 'Cover drive', 'front', 'NW', 'W + ↖ (↑+←)', 'FRONT + ↖', 'Full, outside off stump', -38, ['full', 'good'], 'off'),
+    combo('square-drive', 'Square drive', 'front', 'W', 'W + ←', 'FRONT + ←', 'Full and wide outside off', -78, ['full'], 'off'),
+    combo('on-drive', 'On drive', 'front', 'NE', 'W + ↗ (↑+→)', 'FRONT + ↗', 'Full, on leg stump', 34, ['full', 'good'], 'leg'),
+    combo('flick', 'Flick to midwicket', 'front', 'E', 'W + →', 'FRONT + →', 'Full or good, on the pads', 72, ['full', 'good'], 'leg'),
+    combo('sweep', 'Sweep', 'front', 'SE', 'W + ↘ (↓+→)', 'FRONT + ↘', 'Spin, good length, leg side', 112, ['good', 'full'], 'leg'),
+    combo('reverse-sweep', 'Reverse sweep', 'front', 'SW', 'W + ↙ (↓+←)', 'FRONT + ↙', 'Spin only — very risky!', -118, ['good', 'full'], 'any', 0.23),
+    combo('dig-out', 'Dig out', 'front', 'S', 'W + ↓', 'FRONT + ↓', 'Yorker at your toes', 4, ['yorker'], 'straight'),
+    combo('cut', 'Cut', 'back', 'W', 'S + ←', 'BACK + ←', 'Short and wide outside off', -86, ['short'], 'off'),
+    combo('back-punch', 'Back-foot punch', 'back', 'NW', 'S + ↖ (↑+←)', 'BACK + ↖', 'Short of a length, off side', -34, ['short', 'good'], 'off'),
+    combo('pull', 'Pull', 'back', 'E', 'S + →', 'BACK + →', 'Short, leg side / body line', 78, ['short'], 'leg'),
+    combo('hook', 'Hook', 'back', 'NE', 'S + ↗ (↑+→)', 'BACK + ↗', 'Bouncer at head height', 52, ['short'], 'leg', 0.05),
+    combo('fine-glance', 'Fine-leg glance', 'back', 'SE', 'S + ↘ (↓+→)', 'BACK + ↘', 'Good length, down the leg side', 142, ['good', 'full'], 'leg'),
+    combo('late-cut', 'Late cut / guide to third man', 'back', 'S', 'S + ↓', 'BACK + ↓', 'Good length, just outside off', -138, ['good'], 'off', 0.04),
+    combo('straight-punch', 'Straight punch', 'back', 'N', 'S + ↑', 'BACK + ↑', 'Short of a length, straight', 2, ['short', 'good'], 'straight'),
+    combo('back-sweep', 'Back-foot sweep', 'back', 'SW', 'S + ↙ (↓+←)', 'BACK + ↙', 'Spin, dragging it from off — risky', -112, ['good'], 'any', 0.17)
+  ];
+  GCC.shotById = function (id) {
+    for (var i = 0; i < GCC.SHOT_COMBOS.length; i++) {
+      if (GCC.SHOT_COMBOS[i].id === id) return GCC.SHOT_COMBOS[i];
+    }
+    return null;
+  };
+  /* Resolve footwork + direction to a named shot. No footwork key =
+     auto footwork: the sensible shot for that direction and length. */
+  GCC.resolveShot = function (foot, dir, delivery) {
+    var d = GCC.normalizeDelivery(delivery || {});
+    if (dir === 'defend') {
+      return { id: 'defend', name: d.type === 'bouncer' ? 'Duck / block' : 'Defensive block',
+        foot: foot || 'auto', dir: 'defend', sector: 8, lengths: ['yorker', 'good', 'full'], line: 'any', risk: 0 };
+    }
+    if (dir === 'leave') {
+      return { id: 'leave', name: 'Leave', foot: foot || 'auto', dir: 'leave', sector: 180, lengths: [], line: 'any', risk: 0 };
+    }
+    if (foot === 'front' || foot === 'back') {
+      for (var i = 0; i < GCC.SHOT_COMBOS.length; i++) {
+        var c = GCC.SHOT_COMBOS[i];
+        if (c.foot === foot && c.dir === dir) return c;
+      }
+    }
+    // Auto footwork by direction + length.
+    var short = d.length === 'short' || d.type === 'bouncer';
+    var autoId = {
+      N: d.length === 'yorker' ? 'dig-out' : short ? 'straight-punch' : 'straight-drive',
+      NW: short ? 'back-punch' : 'cover-drive',
+      W: short ? 'cut' : 'square-drive',
+      SW: 'late-cut',
+      S: 'defend',
+      SE: d.type === 'spin' ? 'sweep' : 'fine-glance',
+      E: short ? 'pull' : 'flick',
+      NE: short ? 'hook' : 'on-drive'
+    }[dir] || 'straight-drive';
+    if (autoId === 'defend') return GCC.resolveShot('auto', 'defend', d);
+    var shot = GCC.shotById(autoId);
+    // Return a copy marked auto so commentary/guide can tell.
+    var copy = {};
+    for (var k in shot) copy[k] = shot[k];
+    copy.autoFoot = true;
+    return copy;
+  };
+  GCC.legacyDirection = function (shot) {
+    if (!shot) return null;
+    if (shot.id === 'defend' || shot.dir === 'defend') return 'defend';
+    if (shot.id === 'leave' || shot.dir === 'leave') return 'leave';
+    if (shot.sector <= -24) return 'off';
+    if (shot.sector >= 24) return 'leg';
+    return 'straight';
+  };
+  /* Normalise any shot input (legacy {direction} or v3 combo) to a combo. */
+  GCC.normalizeShot = function (shot, delivery) {
+    if (!shot) return null;
+    if (shot.shotId && GCC.shotById(shot.shotId)) {
+      var base = GCC.shotById(shot.shotId);
+      var out = {};
+      for (var k in base) out[k] = base[k];
+      out.timing = shot.timing || 0;
+      out.loft = !!shot.loft;
+      out.creaseX = shot.creaseX || 0;
+      out.direction = GCC.legacyDirection(out);
+      return out;
+    }
+    var shortBall = delivery && (delivery.length === 'short' || delivery.type === 'bouncer');
+    var dirMap = {
+      off: shortBall ? 'W' : 'NW', straight: 'N',
+      leg: shortBall ? (shot.loft ? 'NE' : 'E') : (delivery && delivery.type === 'spin' ? 'SE' : 'E'),
+      defend: 'defend', leave: 'leave'
+    };
+    var dir = shot.dir || dirMap[shot.direction] || 'N';
+    var resolved = GCC.resolveShot(shot.foot || 'auto', dir, delivery);
+    var out2 = {};
+    for (var k2 in resolved) out2[k2] = resolved[k2];
+    out2.timing = shot.timing || 0;
+    out2.loft = !!shot.loft;
+    out2.creaseX = shot.creaseX || 0;
+    out2.direction = GCC.legacyDirection(out2);
+    return out2;
+  };
+
+
+  /* ---------------- AI ---------------- */
+  /* AI field choice by match situation. */
+  GCC.aiField = function (state) {
+    var ballsLeft = GCC.ballsLeft(state);
+    var lastOver = ballsLeft <= 6;
+    if (state.innings === 2 && state.target != null) {
+      var need = GCC.runsNeeded(state);
+      if (lastOver && need <= 18) return 'death';
+      if (need <= 12 && ballsLeft >= 12) return 'attacking'; // need wickets
+      if (need / Math.max(1, ballsLeft) > 2.2) return 'defensive'; // protect boundaries
+    }
+    if (lastOver) return 'death';
+    if (state.wickets === 0 && state.balls < 6) return 'attacking'; // new batsman
+    if (state.wickets >= state.wicketsLimit - 1) return 'attacking';
+    return Math.random() < 0.22 ? 'pace-bounce' : 'balanced';
+  };
+
+  GCC.aiDelivery = function (state) {
+    var diff = state.difficulty;
+    var field = GCC.aiField(state);
+    var death = GCC.ballsLeft(state) <= 6;
+    // Intent sequences: bouncer then full, wide yorker at the death,
+    // spin into the trap field, etc. ballSeq gives a simple rhythm.
+    var seq = state.ballSeq % 4;
+    var type, aimX, aimY;
+    var r = Math.random();
+    if (death && r < 0.5) { // wide yorker / yorker at the toes
+      type = 'yorker'; aimX = GCC.pick([-0.62, -0.5, 0.08, -0.08]); aimY = GCC.rand(0, 0.12);
+    } else if (seq === 1 && r < 0.55) { // set-up bouncer
+      type = 'bouncer'; aimX = GCC.rand(0.05, 0.4); aimY = GCC.rand(0.82, 1);
+    } else if (seq === 2 && r < 0.5) { // follow it full and straight
+      type = 'fast'; aimX = GCC.rand(-0.15, 0.2); aimY = GCC.rand(0.12, 0.3);
+    } else if (r < (diff === 'easy' ? 0.34 : 0.24)) { // spin
+      type = 'spin'; aimX = GCC.rand(-0.45, 0.45); aimY = GCC.rand(0.3, 0.62);
+      if (Math.random() < 0.5) field = 'spin-trap';
+    } else {
+      var types = diff === 'hard' ? ['fast', 'fast', 'yorker', 'bouncer']
+        : diff === 'easy' ? ['fast', 'fast', 'fast', 'bouncer']
+        : ['fast', 'fast', 'yorker', 'bouncer'];
+      type = GCC.pick(types);
+      if (type === 'yorker') { aimX = GCC.rand(-0.35, 0.3); aimY = GCC.rand(0, 0.14); }
+      else if (type === 'bouncer') { aimX = GCC.rand(-0.1, 0.45); aimY = GCC.rand(0.8, 1); }
+      else {
+        // Mostly a fourth-stump channel, occasionally straight or wide.
+        aimX = GCC.pick([-0.42, -0.32, -0.22, -0.1, 0.05, 0.2, 0.38]) + GCC.rand(-0.06, 0.06);
+        aimY = GCC.pick([0.28, 0.45, 0.52, 0.6, 0.72]) + GCC.rand(-0.05, 0.05);
+        if (diff === 'easy' && Math.random() < 0.28) { aimX = GCC.pick([-0.72, 0.68, 0.5]); aimY = 0.3; }
+      }
+    }
+    var relMean = diff === 'hard' ? 0.84 : diff === 'easy' ? 0.52 : 0.69;
+    var release = GCC.clamp(GCC.gauss(relMean, 0.15), 0.08, 0.99);
+    var slower = (type === 'fast' || type === 'yorker') &&
+      Math.random() < (diff === 'hard' ? 0.2 : 0.12);
+    var intended = GCC.deliveryFromAim(aimX, aimY, type, slower);
+    intended.field = field;
+    var actual = GCC.applyReleaseDeviation(intended, release);
+    actual.field = field;
+    return actual;
+  };
+
+  /* AI batsman: picks a sensible combo for the ball, sometimes moves
+     in the crease (across to sweep, backing away to cut). */
   GCC.aiShot = function (state, delivery) {
     var diff = state.difficulty;
-    var sigma = diff === 'hard' ? 88 : diff === 'easy' ? 185 : 128;
+    delivery = GCC.normalizeDelivery(delivery);
+    var sigma = diff === 'hard' ? 72 : diff === 'easy' ? 138 : 92;
     var profile = GCC.deliveryProfile(delivery);
     sigma *= (1 + profile.difficulty * 1.15);
-    // Chasing hard: swing bigger, time it worse.
     var aggression = 0.5;
     if (state.innings === 2 && state.target != null) {
       var needed = GCC.runsNeeded(state), left = Math.max(1, GCC.ballsLeft(state));
@@ -490,22 +878,37 @@
       aggression = GCC.clamp(rrr / 14, 0.25, 1);
       sigma *= (0.95 + aggression * 0.08);
     }
-    // Sometimes just block / leave, especially early with wickets down.
-    var defendP = state.wickets >= state.wicketsLimit - 1 ? 0.22 : 0.08;
+    // Crease movement with intent.
+    var creaseX = 0;
+    var moveR = Math.random();
+    if (delivery.type === 'spin' && moveR < 0.3) creaseX = GCC.rand(-0.75, -0.35); // across to sweep
+    else if (delivery.aimX < -0.35 && moveR < 0.28) creaseX = GCC.rand(0.3, 0.65); // back away to cut
+    else if (moveR < 0.16) creaseX = GCC.rand(-0.3, 0.3);
+    var defendP = state.wickets >= state.wicketsLimit - 1 ? 0.2 : 0.07;
     if (Math.random() < defendP) {
-      return { direction: 'defend', timing: GCC.gauss(0, sigma * 0.8) };
+      return { shotId: 'defend', foot: 'front', dir: 'defend', direction: 'defend',
+        timing: GCC.gauss(0, sigma * 0.8), creaseX: creaseX };
     }
-    if (Math.abs(delivery.line) === 2 && Math.random() < 0.45) {
-      return { direction: 'leave', timing: 0 }; // leave the wide
+    if (GCC.isWideAim(delivery.aimX) && Math.random() < 0.5) {
+      return { shotId: 'leave', foot: 'auto', dir: 'leave', direction: 'leave', timing: 0, creaseX: creaseX };
     }
-    var ideal = idealDirection(delivery.line);
-    var direction = Math.random() < 0.72 ? ideal : GCC.pick(['off', 'straight', 'leg']);
-    // Aggressive batsmen swing a touch early going for the big shot,
-    // and loft when chasing hard or when the ball is in the slot.
+    // Candidate combos scored by suitability; AI usually picks a good one.
+    var candidates = GCC.SHOT_COMBOS.map(function (c) {
+      return { combo: c, score: GCC.shotSuitability(delivery,
+        { shotId: c.id, creaseX: creaseX }, false,
+        { field: state.fieldPreset, creaseX: creaseX }).score };
+    }).sort(function (a, b) { return b.score - a.score; });
+    var pickIdx = Math.random() < 0.82 ? Math.floor(Math.random() * 2)
+      : Math.floor(Math.random() * Math.min(8, candidates.length));
+    var chosen = candidates[pickIdx].combo;
     var mean = aggression > 0.75 ? -15 : 0;
-    var loft = direction !== 'defend' && delivery.length !== 'yorker' &&
+    var loft = chosen.id !== 'dig-out' && delivery.length !== 'yorker' &&
       Math.random() < (aggression > 0.7 ? 0.45 : aggression > 0.45 ? 0.18 : 0.06);
-    return { direction: direction, timing: GCC.gauss(mean, sigma), loft: loft };
+    return {
+      shotId: chosen.id, foot: chosen.foot, dir: chosen.dir,
+      direction: GCC.legacyDirection(chosen),
+      timing: GCC.gauss(mean, sigma), loft: loft, creaseX: creaseX
+    };
   };
 
   // Node test support (ignored in the browser).

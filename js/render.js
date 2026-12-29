@@ -603,14 +603,17 @@
   function ballPath(L, scene, bowlerHand) {
     var d = scene.delivery || { line: 0, length: 'good', type: 'fast' };
     var release = { x: L.cx + L.pitchHalfNear * 0.3 + L.bowlH * 0.17, y: L.nearY - L.bowlH * 0.94, r: L.bowlH * 0.042 };
-    var lineX = L.cx + d.line * L.pitchHalfFar * 0.62;
-    var bounceT = d.length === 'yorker' ? 0.94 : d.length === 'full' ? 0.8 : d.length === 'short' ? 0.44 : 0.63;
+    var aimX = typeof d.aimX === 'number' ? d.aimX : (d.line || 0) * 0.27;
+    var aimY = typeof d.aimY === 'number' ? d.aimY
+      : d.length === 'yorker' ? 0.05 : d.length === 'full' ? 0.27 : d.length === 'short' ? 0.84 : 0.52;
+    var lineX = L.cx + aimX * L.pitchHalfFar * 2.3;
+    var bounceT = Math.max(0.42, Math.min(0.94, 0.94 - aimY * 0.52));
     var bounce = {
       x: lerp(release.x, lineX, bounceT),
       y: lerp(L.nearY - L.bowlH * 0.1, L.farY, bounceT),
       r: lerp(release.r, L.batH * 0.045, bounceT)
     };
-    var contactH = d.type === 'bouncer' ? 0.78 : d.length === 'yorker' ? 0.1 : d.length === 'short' ? 0.62 : 0.34;
+    var contactH = d.type === 'bouncer' ? 0.78 : aimY < 0.14 ? 0.1 : aimY > 0.68 ? 0.62 : aimY < 0.38 ? 0.26 : 0.4;
     var contact = { x: lineX, y: L.farY - L.batH * contactH, r: L.batH * 0.045 };
     return { release: release, bounce: bounce, contact: contact, bounceT: bounceT };
   }
@@ -717,10 +720,17 @@
         });
       }
 
-      // Outfielders
-      drawFielder(c, L.W * 0.13, lerp(L.farY, L.nearY, 0.34), L.batH * 1.02, bowlingTeam, now, 1, scene.celebrate);
-      drawFielder(c, L.W * 0.87, lerp(L.farY, L.nearY, 0.3), L.batH * 0.98, bowlingTeam, now, 2, scene.celebrate);
-      drawFielder(c, L.W * 0.24, lerp(L.farY, L.nearY, 0.62), L.batH * 1.18, bowlingTeam, now, 4, scene.celebrate);
+      // Outfielders from the current field preset (projected roughly).
+      var preset = GCC.fieldPresetById ? GCC.fieldPresetById(scene.fieldPreset || 'balanced') : null;
+      if (preset) {
+        preset.positions.slice(1).forEach(function (pos, i) {
+          var depth = Math.max(0, Math.min(1, (pos.z + 34) / 84));
+          var fx = L.cx + (pos.x / 68) * L.W * 0.46;
+          var fy = lerp(L.farY - L.batH * 0.2, L.nearY + L.bowlH * 0.1, depth);
+          var fh = L.batH * (0.75 + depth * 0.55);
+          drawFielder(c, fx, fy, fh, bowlingTeam, now, i + 1, scene.celebrate);
+        });
+      }
 
       // Batsman pose by phase
       var batPose = { crouch: 0.55, tap: now * 0.006, backlift: 0, swing: 0, swingDir: scene.shotDirection };
@@ -737,7 +747,13 @@
         if (!scene.shotDirection) batPose.swing = 0;
         batPose.crouch = 0.35;
       }
-      var batX = L.cx + L.pitchHalfFar * 0.52;
+      var batX = L.cx + L.pitchHalfFar * 0.52 + (scene.creaseX || 0) * L.pitchHalfFar * 2.1;
+      // Guard indicator under the batsman.
+      c.save();
+      c.strokeStyle = (scene.creaseX || 0) < -0.3 ? 'rgba(239,71,111,0.9)' : 'rgba(126,200,227,0.85)';
+      c.lineWidth = 2.5;
+      c.beginPath(); c.ellipse(batX, L.farY + 3, L.batH * 0.3, L.batH * 0.07, 0, 0, Math.PI * 2); c.stroke();
+      c.restore();
       drawBatsman(c, batX, L.farY, L.batH, battingTeam, batPose);
 
       // Near stumps (bowler's end), beside the bowler
@@ -770,6 +786,20 @@
         bowlerY = L.nearY - ft * L.H * 0.012;
       }
       var bowler = drawBowler(c, bowlerX, bowlerY, L.bowlH, bowlingTeam, bowlPose);
+
+      // Bowler's aim marker on the pitch.
+      if (scene.showAimMarker && scene.aim) {
+        var aimPath = ballPath(L, { delivery: { aimX: scene.aim.x, aimY: scene.aim.y, type: 'fast' } }, null);
+        var pulse = 1 + Math.sin(now * 0.01) * 0.15;
+        c.save();
+        c.strokeStyle = '#ef476f'; c.lineWidth = 3;
+        c.beginPath();
+        c.ellipse(aimPath.bounce.x, aimPath.bounce.y, L.batH * 0.16 * pulse, L.batH * 0.05 * pulse, 0, 0, Math.PI * 2);
+        c.stroke();
+        c.fillStyle = '#ef476f';
+        circle(c, aimPath.bounce.x, aimPath.bounce.y, 3.5, '#ef476f');
+        c.restore();
+      }
 
       /* ---- Ball ---- */
       var path = ballPath(L, scene, { x: bowler.handX, y: bowler.handY });

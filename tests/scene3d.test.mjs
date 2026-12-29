@@ -9,6 +9,8 @@ try {
   process.exit(0);
 }
 const { createScene3D } = await import('../js/scene3d.js');
+import { createRequire } from 'node:module';
+const GCC = createRequire(import.meta.url)('../js/state.js');
 
 let renders = 0;
 const stubRenderer = () => ({
@@ -78,4 +80,38 @@ api._test.scene.traverse((o) => { if (o.isMesh) meshes++; });
 assert(meshes > 300, 'stadium + cast built, meshes=' + meshes);
 assert.strictEqual(api._test.cast.length, 13, 'full cast: bowler, 2 batsmen, keeper, slip, umpire, 7 fielders');
 assert(renders > 400);
+
+// --- V3: field presets match state.js and fielders jog to them ---
+for (const preset of GCC.FIELD_PRESETS) {
+  const scenePos = api._test.FIELD_PRESETS[preset.id];
+  assert(scenePos, 'scene has field ' + preset.id);
+  preset.positions.forEach((pos, i) => {
+    assert.strictEqual(scenePos[i][0], pos.x, preset.id + ' x' + i);
+    assert.strictEqual(scenePos[i][1], pos.z, preset.id + ' z' + i);
+  });
+}
+frames({ ...base, phase: 'idle', phaseStart: now, fieldPreset: 'death' }, 90, 50);
+assert.strictEqual(api._test.getFieldId(), 'death');
+{
+  const death = GCC.fieldPresetById('death');
+  const f0 = api._test.fielders[0];
+  assert(Math.hypot(f0.root.position.x - death.positions[1].x,
+    f0.root.position.z - death.positions[1].z) < 2.5, 'fielder jogged to death field spot');
+}
+frames({ ...base, phase: 'idle', phaseStart: now, fieldPreset: 'balanced' }, 90, 50);
+
+// --- V3: aim marker, guard indicator, crease offset, named shots ---
+frames({ ...base, phase: 'idle', phaseStart: now, showAimMarker: true,
+  aim: { x: -0.62, y: 0.06 }, creaseX: -0.6 }, 6);
+assert.strictEqual(api._test.aimMarker.visible, true, 'aim marker shows');
+assert(api._test.aimMarker.position.x < -0.4, 'aim marker at wide yorker spot');
+assert(api._test.guardMarker.position.x < 0.1, 'guard marker follows crease movement');
+for (const shotId of ['cover-drive', 'sweep', 'reverse-sweep', 'cut', 'pull', 'hook', 'dig-out', 'late-cut']) {
+  const plan = ballCycle({ aimX: 0.1, aimY: 0.5, type: 'spin' }, 'leg',
+    { runs: 2, wicket: false, dismissal: null, extra: null, shotName: shotId, shotId, sector: 70 },
+    { shotId, shotFoot: 'front', creaseX: -0.4, swingContactAt: now + 1400 });
+  assert(plan && plan.sector === 70, shotId + ' outcome sector honoured');
+}
+console.log('  v3 fields/aim/crease/shots: PASS');
+
 console.log('scene3d.test.mjs PASS (renders=' + renders + ', meshes=' + meshes + ')');

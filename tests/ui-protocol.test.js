@@ -145,6 +145,22 @@ async function flush() {
 async function drive(win, maxSteps, partner) {
   for (let step = 0; step < maxSteps; step++) {
     if (win.visible('panel-result')) return true;
+    // Online: batting controls now show while the bowler aims, so drive
+    // the partner's bowling turn too or neither side can proceed.
+    if (partner && partner.visible('controls-bowling') && !win.visible('controls-bowling')) {
+      const pBowl = partner.doc.getElementById('btn-bowl');
+      if (!pBowl.classList.contains('releasing')) {
+        partner.key('ArrowRight');
+        const fb = partner.doc.querySelectorAll('#bowl-field .seg');
+        if (fb.length) fb[step % fb.length].click();
+        partner.click('btn-bowl');
+        await partner.advance(500); await win.advance(500);
+      } else {
+        partner.click('btn-bowl'); // release
+        await partner.advance(150); await win.advance(150);
+      }
+      continue;
+    }
     if (win.visible('panel-pass')) { win.click('btn-pass-ready'); await win.advance(60); continue; }
     if (win.visible('panel-break')) {
       const btn = win.doc.getElementById('btn-break-continue');
@@ -153,6 +169,10 @@ async function drive(win, maxSteps, partner) {
     if (win.visible('controls-bowling')) {
       const bowlBtn = win.doc.getElementById('btn-bowl');
       if (!bowlBtn.classList.contains('releasing')) {
+        // Aim with keyboard + set a field, like a real bowler.
+        win.key('ArrowLeft'); win.key('ArrowLeft'); win.key('ArrowDown');
+        const fieldBtns = win.doc.querySelectorAll('#bowl-field .seg');
+        if (fieldBtns.length && step % 2 === 0) fieldBtns[step % fieldBtns.length].click();
         win.click('btn-bowl'); // start run-up / release meter
         await win.advance(760); // needle near the green
         if (partner) await partner.advance(760);
@@ -162,15 +182,23 @@ async function drive(win, maxSteps, partner) {
       }
     }
     if (win.visible('controls-batting')) {
-      // Wait for the ball: run-up (1250) + delivery (~1080), swing just before contact.
-      await win.advance(2260);
-      if (partner) await partner.advance(2260);
-      if (win.visible('controls-batting')) {
-        win.key('Shift'); // loft held
+      // Crease movement + footwork + combo shot. Contact time varies by
+      // mode, so probe with arrows (too-early presses are ignored).
+      win.key('a'); await win.advance(220); win.keyUp('a'); // shuffle across
+      if (partner) await partner.advance(220);
+      win.key('w'); // front foot held
+      for (let attempt = 0; attempt < 4 && win.visible('controls-batting'); attempt++) {
+        await win.advance(950);
+        if (partner) await partner.advance(950);
+        if (!win.visible('controls-batting')) break;
+        win.key('Shift');
         win.key(step % 3 === 0 ? 'ArrowLeft' : step % 3 === 1 ? 'ArrowUp' : 'ArrowRight');
+        if (step % 3 === 0) win.key('ArrowUp'); // diagonal combo NW
         win.keyUp('Shift');
+        await win.advance(160);
+        if (partner) await partner.advance(160);
       }
-      await win.advance(120);
+      win.keyUp('w');
       continue;
     }
     await win.advance(300);
@@ -180,6 +208,32 @@ async function drive(win, maxSteps, partner) {
 }
 
 (async () => {
+  /* ---- Guide + v3 controls exist and match the documented combos ---- */
+  {
+    const win = makeWindow(makeBroker());
+    await flush();
+    assert(win.doc.getElementById('btn-guide-menu'), 'menu How to Play button');
+    win.click('btn-guide-menu');
+    await win.advance(50);
+    assert(win.visible('panel-help'), 'guide opens from menu');
+    const shotRows = win.doc.querySelectorAll('#guide-shots tbody tr');
+    assert(shotRows.length >= 20, 'guide shot combo table rows: ' + shotRows.length);
+    const guideText = win.doc.getElementById('panel-help').textContent;
+    for (const name of ['Cover drive', 'Sweep', 'Reverse sweep', 'Cut', 'Pull', 'Hook',
+      'Dig out', 'Late cut', 'Move in crease', 'Attacking', 'Death Overs', 'Spin Trap']) {
+      assert(guideText.includes(name), 'guide mentions ' + name);
+    }
+    const fieldRows = win.doc.querySelectorAll('#guide-fields tbody tr');
+    assert.strictEqual(fieldRows.length, 6, 'guide field table rows');
+    win.click('btn-help-close');
+    // Batting + bowling control surfaces.
+    assert.strictEqual(win.doc.querySelectorAll('.pad-btn').length, 9, '8-way shot pad + centre');
+    assert(win.doc.getElementById('btn-move-left') && win.doc.getElementById('btn-foot-front'));
+    assert(win.doc.getElementById('aim-pad') && win.doc.getElementById('field-map'));
+    assert.strictEqual(win.doc.querySelectorAll('#bowl-field .seg').length, 6, 'field preset buttons');
+    console.log('  guide + v3 controls: PASS');
+  }
+
   /* ---- Vs Computer: full 1-over match, sessionStorage only ---- */
   {
     const win = makeWindow(makeBroker());
@@ -269,6 +323,9 @@ async function drive(win, maxSteps, partner) {
     host.click('btn-lobby-start');
     await flush(); await host.advance(100); await guest.advance(100); await flush();
     assert(host.visible('hud') && guest.visible('hud'), 'both players in the match');
+    const hostState = JSON.parse(host.w.sessionStorage.getItem('gully-cricket-clash:v1'));
+    assert(Array.isArray(hostState.fieldByTeam) && hostState.fieldByTeam.length === 2,
+      'field settings in synced state');
     // Drive both windows alternately until both see the result.
     let finished = false;
     for (let round = 0; round < 40 && !finished; round++) {
