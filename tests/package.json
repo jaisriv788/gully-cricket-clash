@@ -1,0 +1,8 @@
+{
+  "private": true,
+  "description": "Test-only dependencies. Run: npm --prefix tests install && node tests/state.test.js && node tests/scene3d.test.mjs && node tests/ui-protocol.test.js",
+  "devDependencies": {
+    "three": "0.160.0",
+    "jsdom": "^24.0.0"
+  }
+}

@@ -1,0 +1,5 @@
+# Gully Cricket Clash is a static site with no build step and no backend.
+# Netlify serves the repository root as-is.
+[build]
+  publish = "."
+  # No build command: index.html, css/ and js/ are deployed directly.

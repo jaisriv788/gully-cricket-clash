@@ -21,6 +21,18 @@ no real names or likenesses), 1 / 2 / 5 overs or a custom number of overs
 and wickets (default 2 overs, 3 wickets), and a choice of who bats first
 or a coin toss.
 
+**v2 — true 3D broadcast presentation.** The game now renders a real-time
+3D stadium (Three.js): perspective pitch, tiered stands with an animated
+crowd, floodlights, sightscreens, ad boards and a big screen. Players are
+jointed 3D athletes with a full bowler run-up and delivery stride, batsman
+trigger movement, backlift and distinct swings (straight/cover drive, cut,
+pull/hook, sweep, block, leave), keeper takes and dives, fielder chases,
+pickups and throws, batsmen running between the wickets, and umpire
+signals. A damped broadcast camera pushes in during the run-up, tracks the
+ball, and pans with it to the boundary. If Three.js or WebGL is
+unavailable, the game automatically falls back to the original 2D canvas
+renderer — it never breaks.
+
 ## Controls
 
 ### Batting — shot direction + timing
@@ -28,21 +40,36 @@ Play your shot as the ball reaches you. Timing is everything.
 
 | Shot | Keyboard | Mobile |
 | --- | --- | --- |
-| Off side | `←` or `A` | Tap **Off side** or swipe left |
-| Straight | `↑`, `W` or `Space` | Tap **Straight**, swipe up, or tap the pitch |
-| Leg side | `→` or `D` | Tap **Leg side** or swipe right |
+| Off side (cut / cover drive) | `←` or `A` | Tap **Off side** or swipe left |
+| Straight drive | `↑`, `W` or `Space` | Tap **Straight**, swipe up, or tap the pitch |
+| Leg side (pull / sweep / flick) | `→` or `D` | Tap **Leg side** or swipe right |
 | Defend | `↓` or `S` | Tap **Defend** or swipe down |
+| Leave | `L` | Tap **Leave** |
+| Loft (hit over the top) | Hold `Shift` + shot | Hold **LOFT** + tap a shot |
 
-A shrinking ring shows exactly when the ball arrives — swing as it closes.
-Match the shot to the line: leg-side balls go to leg, wide off-side balls
-go through the covers. Perfect timing + the right direction = boundaries.
+A landing marker shows where the ball will pitch (it fades as the ball
+arrives) and a shrinking ring shows exactly when it reaches you — swing as
+it closes. You get timing feedback after every shot (Perfect / Good /
+Early / Late). Match the shot to the delivery: drive full balls, pull or
+cut short balls, sweep spin, dig out yorkers, leave wide balls. Lofting
+raises your six chance — and your chance of being caught in the deep.
 
 ### Bowling — line, length, delivery
 Pick a **line** (wide off → wide leg), a **length** (yorker / full / good /
-short) and a **delivery** (⚡ fast, 🎯 yorker, ⬆ bouncer, 🌀 spin), then bowl.
-Keyboard: `1–5` for line, `Q W E R` for length, `Space` to bowl.
-Yorkers and bouncers are hard to hit; spin is slower but turns. Bowl too
-wide and it's a wide; overstep and it's a no-ball with a free hit next ball.
+short) and a **delivery** (⚡ fast, 🎯 yorker, ⬆ bouncer, 🌀 spin), with an
+optional **🐢 slower ball** (`F`), then bowl. During the run-up a
+**release meter** appears: press `Space` or tap **RELEASE** with the needle
+in the green for a perfect, quicker, harder-to-hit ball. A poor release is
+a loose ball and raises the no-ball risk.
+Keyboard: `1–5` for line, `Q W E R` for length, `F` slower ball, `Space`
+to bowl and `Space` again to release.
+Yorkers and bouncers are hard to hit; spin is slower but turns; the slower
+ball punishes batsmen who swing early. Bowl too wide and it's a wide;
+overstep and it's a no-ball with a free hit next ball.
+
+### Camera
+Press `C` or the 🎥 button to cycle **Broadcast** (behind the bowler,
+tracks the ball), **Batting** (behind the batsman) and **Wide** views.
 
 Scoring: 0/1/2/3/4/6, wickets (bowled, caught, LBW), wides, no-balls and
 free hits, innings break with a target, result screen and rematch.
@@ -100,28 +127,36 @@ python3 -m http.server 8000
 ```
 
 (Opening `index.html` directly as a `file://` page also works for the
-offline modes; online mode needs the page served over http/https.)
+offline modes in the 2D fallback renderer; the 3D scene and online mode
+need the page served over http/https, e.g. GitHub Pages or Netlify.)
 
 ## Tech
 
-- Plain HTML + CSS + JavaScript. No frameworks, no build tools.
-- Canvas 2D rendering at device-pixel-ratio resolution: smooth
-  vector-drawn players with run-up, bowling action and batting swing
-  animations, a floodlit stadium, crowd and ball trail.
+- Plain HTML + CSS + JavaScript. No build tools.
+- **3D rendering with Three.js 0.160.0** (pinned, loaded via an import map
+  from CDN): procedural stadium, jointed players with IK limbs and
+  phase-based animation, broadcast camera system, soft shadows, capped
+  pixel ratio for mobile performance. If Three.js/WebGL fails to load, the
+  original high-DPI Canvas 2D renderer takes over automatically.
 - All sound (bat crack, crowd, stumps) is synthesized with WebAudio —
   no audio files. Mute button in the top corner.
-- Only external dependency: PeerJS 1.5.4 from CDN, used solely for the
-  online-mode connection handshake. Offline modes work without it.
+- External dependencies: Three.js (3D scene) and PeerJS 1.5.4 (online-mode
+  connection handshake), both from CDN. Offline modes work without PeerJS,
+  and everything works in 2D without Three.js.
 
 ## Project structure
 
 ```
-index.html        Page shell: canvas + all screens/controls
+index.html        Page shell: canvases + all screens/controls + import map
 css/styles.css    Layout, panels, HUD, touch controls (responsive)
 js/state.js       Teams, match state, ball-outcome rules, AI, sessionStorage
-js/render.js      Canvas artwork: stadium, players, ball animation
+js/scene3d.js     Three.js 3D scene: stadium, players, camera, animation
+js/render3d.js    Three.js loader with automatic 2D fallback
+js/render.js      Canvas 2D fallback renderer
 js/audio.js       WebAudio-synthesized sound effects
 js/network.js     PeerJS peer-to-peer transport (room codes, reconnect)
 js/game.js        Controller: screens, turns, input, online protocol
+tests/            Node tests (rules, 3D scene construction, UI/protocol)
+netlify.toml      Netlify static hosting config (publish repo root)
 .nojekyll         Serve files as-is on GitHub Pages
 ```

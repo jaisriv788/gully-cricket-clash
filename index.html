@@ -10,12 +10,16 @@
 <link rel="stylesheet" href="css/styles.css">
 </head>
 <body>
-<canvas id="game" aria-label="Cricket game canvas"></canvas>
+<div id="stage">
+  <canvas id="game3d" aria-label="3D cricket game canvas"></canvas>
+  <canvas id="game" aria-label="Cricket game canvas"></canvas>
+</div>
 
 <!-- Top bar -->
 <header id="topbar">
   <div id="brand"><span class="brand-ball" aria-hidden="true"></span> Gully Cricket <strong>Clash</strong></div>
   <div id="topbar-actions">
+    <button id="btn-camera" class="icon-btn" title="Camera: Broadcast (C)" aria-label="Change camera">🎥</button>
     <button id="btn-help" class="icon-btn" title="How to play" aria-label="How to play">?</button>
     <button id="btn-mute" class="icon-btn" title="Sound on/off" aria-label="Toggle sound">🔊</button>
     <button id="btn-leave" class="icon-btn wide hidden" title="Leave match">Leave</button>
@@ -38,6 +42,19 @@
 
 <!-- Commentary line -->
 <div id="commentary" class="hidden"></div>
+
+<!-- Timing feedback: Perfect / Good / Early / Late -->
+<div id="timing-feedback" class="hidden" role="status"></div>
+
+<!-- Bowling release meter -->
+<div id="release-meter" class="hidden" aria-hidden="true">
+  <div class="meter-label">Release! Press <strong>Space</strong> / tap <strong>RELEASE</strong> in the green</div>
+  <div class="meter-track">
+    <div class="meter-good"></div>
+    <div class="meter-perfect"></div>
+    <div id="meter-needle"></div>
+  </div>
+</div>
 
 <!-- Toast -->
 <div id="toast" class="hidden" role="alert"></div>
@@ -192,16 +209,20 @@
 <section id="panel-help" class="panel hidden">
   <h2>How to play</h2>
   <div class="help-body">
-    <h3>🏏 Batting</h3>
-    <p>Watch the ball and play your shot as it reaches you. Timing is everything — too early or too late and you'll miss or get out.</p>
+    <h3>🏏 Batting — direction, timing, loft</h3>
+    <p>Watch the landing marker and the shrinking timing ring. Play the right shot for the line and length, exactly as the ball reaches you:</p>
     <ul>
-      <li><strong>← / A</strong> Off-side shot &nbsp;·&nbsp; <strong>→ / D</strong> Leg-side shot</li>
-      <li><strong>↑ / W / Space</strong> Straight shot &nbsp;·&nbsp; <strong>↓ / S</strong> Defensive block</li>
+      <li><strong>← / A</strong> Off side (cut / cover drive) &nbsp;·&nbsp; <strong>→ / D</strong> Leg side (pull / sweep / flick)</li>
+      <li><strong>↑ / W / Space</strong> Straight drive &nbsp;·&nbsp; <strong>↓ / S</strong> Defend &nbsp;·&nbsp; <strong>L</strong> Leave</li>
+      <li><strong>Hold Shift</strong> (or hold the <strong>LOFT</strong> button) while playing a shot to hit over the top — more sixes, more catches in the deep.</li>
       <li><strong>Mobile:</strong> tap the shot buttons, or swipe on the pitch in the direction you want to hit.</li>
-      <li>Match the shot to the line: leg-side balls go to leg, wide off-side balls go through covers.</li>
+      <li>Drive full balls, pull or cut short balls, sweep spin, dig out yorkers. The wrong shot to the wrong ball gets you out.</li>
     </ul>
-    <h3>🎯 Bowling</h3>
-    <p>Pick a <strong>line</strong> (where across the stumps), a <strong>length</strong> (where it pitches) and a <strong>delivery</strong> — fast, yorker, bouncer or spin — then bowl. Mix it up: yorkers and bouncers are hard to hit but risky, spin is slower but turns.</p>
+    <h3>🎯 Bowling — line, length, delivery, release</h3>
+    <p>Pick a <strong>line</strong>, a <strong>length</strong> and a <strong>delivery</strong> (fast, yorker, bouncer, spin), optionally a <strong>slower ball</strong> (F), then bowl. During the run-up a <strong>release meter</strong> appears — press <strong>Space</strong> or tap <strong>RELEASE</strong> with the needle in the green for a perfect, quicker ball. A poor release is a loose ball (and may be a no-ball).</p>
+    <p>Keyboard: <strong>1–5</strong> line · <strong>Q W E R</strong> length · <strong>F</strong> slower ball · <strong>Space</strong> bowl / release.</p>
+    <h3>🎥 Camera</h3>
+    <p>Press <strong>C</strong> or the camera button to switch between <strong>Broadcast</strong>, <strong>Batting</strong> (behind the batsman) and <strong>Wide</strong> views.</p>
     <h3>🌐 Online</h3>
     <p>Create a room, share the code, your friend joins from any device. The game connects your browsers directly (peer-to-peer) — there is no game server and nothing is stored. If the host closes the tab, the match ends.</p>
     <h3>💾 Saving</h3>
@@ -251,9 +272,10 @@
       <button data-type="bouncer" class="seg">⬆ Bouncer</button>
       <button data-type="spin" class="seg">🌀 Spin</button>
     </div>
+    <button id="btn-slower" class="btn ghost slower-btn" aria-pressed="false" title="Slower ball (F)">🐢 Slower</button>
     <button id="btn-bowl" class="btn primary bowl-btn">BOWL ▶</button>
   </div>
-  <p class="controls-hint">Keys: 1–5 line · Q/W/E/R length · Space to bowl</p>
+  <p class="controls-hint">Keys: 1–5 line · Q/W/E/R length · F slower ball · Space to bowl, Space again to release in the green</p>
 </div>
 
 <!-- ============ BOTTOM CONTROLS: BATTING ============ -->
@@ -264,8 +286,13 @@
     <button class="shot-btn main" data-shot="straight"><span>↑</span>Straight</button>
     <button class="shot-btn" data-shot="leg"><span>→</span>Leg side</button>
     <button class="shot-btn defend" data-shot="defend"><span>↓</span>Defend</button>
+    <button class="shot-btn leave" data-shot="leave"><span>✋</span>Leave</button>
   </div>
-  <p class="controls-hint">Keys: ← ↑ → ↓ or A W D S · Space = straight · or swipe on the pitch</p>
+  <div class="loft-row">
+    <button id="btn-loft" class="loft-btn" aria-pressed="false">🚀 HOLD TO LOFT</button>
+    <span class="loft-hint">hold + play a shot = hit over the top</span>
+  </div>
+  <p class="controls-hint">Keys: ← ↑ → ↓ or A W D S · Space = straight · L = leave · hold Shift = loft · C = camera · or swipe on the pitch</p>
 </div>
 
 <!-- ============ BOTTOM CONTROLS: WAITING / STATUS ============ -->
@@ -282,5 +309,18 @@
 <script src="js/render.js"></script>
 <script src="js/network.js"></script>
 <script src="js/game.js"></script>
+<!-- Three.js (pinned) for the 3D broadcast scene. If the CDN or WebGL is
+     unavailable, game.js keeps using the 2D canvas renderer above. -->
+<script type="importmap">
+{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js" } }
+</script>
+<script type="module">
+  import('./js/render3d.js').catch(function (err) {
+    window.GCC = window.GCC || {};
+    window.GCC.render3d = null;
+    window.GCC.render3dFailed = true;
+    if (window.console && console.warn) console.warn('3D renderer unavailable, using 2D fallback:', err && err.message);
+  });
+</script>
 </body>
 </html>

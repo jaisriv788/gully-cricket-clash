@@ -10,6 +10,7 @@
 
   /* ---------------- DOM ---------------- */
   var canvas = $('game');
+  var stage = $('stage');
   var ctx = canvas.getContext('2d');
   var els = {
     hud: $('hud'), hudBatTeam: $('hud-bat-team'), hudScore: $('hud-score'),
@@ -44,7 +45,10 @@
     btnConfirmYes: $('btn-confirm-yes'), btnConfirmNo: $('btn-confirm-no'),
     controlsBowling: $('controls-bowling'), controlsBatting: $('controls-batting'),
     controlsWaiting: $('controls-waiting'), waitingText: $('waiting-text'),
-    battingPrompt: $('batting-prompt'), btnBowl: $('btn-bowl')
+    battingPrompt: $('batting-prompt'), btnBowl: $('btn-bowl'),
+    btnCamera: $('btn-camera'), timingFeedback: $('timing-feedback'),
+    releaseMeter: $('release-meter'), meterNeedle: $('meter-needle'),
+    btnLoft: $('btn-loft'), btnSlower: $('btn-slower')
   };
   var PANELS = [els.menu, els.setup, els.lobby, els.pass, els.breakPanel, els.result];
   var CONTROL_BARS = [els.controlsBowling, els.controlsBatting, els.controlsWaiting];
@@ -68,11 +72,15 @@
     delivery: null, shotDirection: null, outcome: null,
     battingTeam: GCC.teamByCode('IND'), bowlingTeam: GCC.teamByCode('AUS'),
     reserveBottom: 0, showTimingRing: false, excitement: 0,
-    celebrate: false, swingStartedAt: 0, _trail: []
+    celebrate: false, swingStartedAt: 0, _trail: [],
+    shotLoft: false, menuMode: true, scoreText: 'GULLY CLASH', scoreSub: '',
+    outcomeSeq: 0, showLandingMarker: false, prevWicket: false, matchKey: ''
   };
 
   var turn = {
     delivery: { line: 0, length: 'good', type: 'fast' },
+    slower: false, loftHeld: false,
+    meterActive: false, meterStart: 0, meterDuration: 1500, pendingDelivery: null,
     awaitingShot: false, shotTaken: false, resolved: true,
     contactTime: 0, ballSeq: 0, aiShot: null
   };
@@ -90,6 +98,7 @@
   /* ---------------- Generic UI helpers ---------------- */
   function showPanel(panel) {
     PANELS.forEach(function (p) { p.classList.toggle('hidden', p !== panel); });
+    scene.menuMode = (panel === els.menu || panel === els.setup);
   }
   function showControls(bar) {
     CONTROL_BARS.forEach(function (b) { b.classList.toggle('hidden', b !== bar); });
@@ -120,6 +129,17 @@
     els.bannerText.style.animation = '';
     clearTimeout(bannerTimer);
     bannerTimer = setTimeout(function () { els.banner.classList.add('hidden'); }, 1500);
+  }
+  var timingTimer = null;
+  function showTimingFeedback(text, cls) {
+    if (!text) return;
+    els.timingFeedback.textContent = text;
+    els.timingFeedback.className = cls || '';
+    els.timingFeedback.style.animation = 'none';
+    void els.timingFeedback.offsetWidth;
+    els.timingFeedback.style.animation = '';
+    clearTimeout(timingTimer);
+    timingTimer = setTimeout(function () { els.timingFeedback.classList.add('hidden'); }, 1500);
   }
   function setCommentary(text) {
     if (!text) { els.commentary.classList.add('hidden'); return; }
@@ -369,6 +389,11 @@
     }
     if (match.freeHit) sub += ' · FREE HIT';
     els.hudSub.textContent = sub;
+    scene.scoreText = batTeam.code + ' ' + match.runs + '/' + match.wickets;
+    scene.scoreSub = match.innings === 2 && match.target != null
+      ? 'Need ' + GCC.runsNeeded(match) + ' off ' + GCC.ballsLeft(match)
+      : GCC.oversText(match.balls) + ' / ' + match.oversLimit + ' overs';
+    scene.matchKey = match.mode + ':' + match.teamCodes.join('-') + ':' + match.innings;
     els.hudBalls.innerHTML = '';
     match.overBalls.forEach(function (chip) {
       var span = document.createElement('span');
@@ -411,6 +436,10 @@
     scene.swingStartedAt = 0;
     scene.celebrate = false;
     scene.showTimingRing = false;
+    scene.shotLoft = false;
+    scene.showLandingMarker = false;
+    scene.prevWicket = !!(match.lastOutcome && match.lastOutcome.wicket);
+    hideReleaseMeter();
     syncSceneTeams();
     updateHUD();
     showPanel(null);
@@ -429,7 +458,7 @@
         showBowlingControls();
       } else {
         showWaiting('Computer is bowling… get ready to bat!');
-        setTimer(function () { startDelivery(GCC.aiDelivery(match)); }, 850);
+        setTimer(function () { startDelivery(GCC.aiDelivery(match)); }, 500);
       }
     } else { // online
       if (iAmBowling()) {
@@ -450,52 +479,137 @@
     els.waitingText.textContent = text;
     showControls(els.controlsWaiting);
   }
+  function updateDeliveryPreview() {
+    scene.delivery = {
+      line: turn.delivery.line, length: turn.delivery.length,
+      type: turn.delivery.type, slower: turn.slower
+    };
+    scene.showLandingMarker = true;
+  }
   function showBowlingControls() {
     showControls(els.controlsBowling);
+    els.btnBowl.textContent = 'BOWL ▶';
+    els.btnBowl.classList.remove('releasing');
+    updateDeliveryPreview();
     setCommentary(match && match.freeHit
       ? 'Free hit! The batsman can swing freely.'
       : playerLabel(GCC.bowlingIndex(match)) + ' to bowl — pick line, length and ball.');
   }
 
   /* Bowling selection UI */
-  bindSegmented('bowl-line', 'line', function (v) { turn.delivery.line = parseInt(v, 10); });
+  bindSegmented('bowl-line', 'line', function (v) { turn.delivery.line = parseInt(v, 10); updateDeliveryPreview(); });
   bindSegmented('bowl-length', 'length', function (v) {
     turn.delivery.length = v;
     if (v === 'yorker' && turn.delivery.type !== 'spin') { turn.delivery.type = 'yorker'; setSegmented('bowl-type', 'type', 'yorker'); }
     if (v === 'short' && turn.delivery.type === 'yorker') { turn.delivery.type = 'bouncer'; setSegmented('bowl-type', 'type', 'bouncer'); }
+    updateDeliveryPreview();
   });
   bindSegmented('bowl-type', 'type', function (v) {
     turn.delivery.type = v;
     if (v === 'yorker') { turn.delivery.length = 'yorker'; setSegmented('bowl-length', 'length', 'yorker'); }
     if (v === 'bouncer') { turn.delivery.length = 'short'; setSegmented('bowl-length', 'length', 'short'); }
+    updateDeliveryPreview();
+  });
+  function setSlower(on) {
+    turn.slower = !!on;
+    els.btnSlower.classList.toggle('active', turn.slower);
+    els.btnSlower.setAttribute('aria-pressed', String(turn.slower));
+    updateDeliveryPreview();
+  }
+  els.btnSlower.addEventListener('click', function () {
+    GCC.audio.unlock(); GCC.audio.click();
+    setSlower(!turn.slower);
   });
 
   els.btnBowl.addEventListener('click', function () {
     GCC.audio.unlock(); GCC.audio.click();
-    bowlChosen({ line: turn.delivery.line, length: turn.delivery.length, type: turn.delivery.type });
+    if (turn.meterActive) { lockRelease(); return; }
+    bowlChosen({
+      line: turn.delivery.line, length: turn.delivery.length,
+      type: turn.delivery.type, slower: turn.slower
+    });
   });
+
+  /* Bowling release meter: the bowler runs in and the player stops the
+     needle in the green. Perfect release = quicker, harder ball;
+     poor release = loose ball and a higher no-ball risk. */
+  function meterPosition(now) {
+    var t = clamp01((now - turn.meterStart) / turn.meterDuration);
+    return t;
+  }
+  function clamp01(v) { return Math.max(0, Math.min(1, v)); }
+  function startReleaseMeter(delivery) {
+    turn.meterActive = true;
+    turn.pendingDelivery = delivery;
+    turn.meterStart = performance.now();
+    turn.meterDuration = 1500;
+    scene.phase = 'runup';
+    scene.phaseStart = turn.meterStart;
+    scene.runupMs = turn.meterDuration;
+    scene.delivery = delivery;
+    scene.showLandingMarker = true;
+    scene.prevWicket = false;
+    els.releaseMeter.classList.remove('hidden');
+    els.controlsBowling.classList.add('meter-lock');
+    els.btnBowl.textContent = 'RELEASE!';
+    els.btnBowl.classList.add('releasing');
+    setCommentary('Running in… release in the green!');
+    setTimer(function () { if (turn.meterActive) lockRelease(); }, turn.meterDuration + 60);
+  }
+  function hideReleaseMeter() {
+    turn.meterActive = false;
+    turn.pendingDelivery = null;
+    if (els.releaseMeter) els.releaseMeter.classList.add('hidden');
+    if (els.controlsBowling) els.controlsBowling.classList.remove('meter-lock');
+    if (els.btnBowl) {
+      els.btnBowl.textContent = 'BOWL ▶';
+      els.btnBowl.classList.remove('releasing');
+    }
+  }
+  function lockRelease() {
+    if (!turn.meterActive || !turn.pendingDelivery) return;
+    var pos = meterPosition(performance.now());
+    var quality = Math.max(0.05, 1 - Math.abs(pos - 0.5) * 1.9);
+    var delivery = turn.pendingDelivery;
+    delivery.release = Math.round(quality * 100) / 100;
+    hideReleaseMeter();
+    showTimingFeedback(
+      quality >= 0.92 ? 'Perfect release!' : quality >= 0.7 ? 'Good release'
+      : quality >= 0.45 ? 'Okay release' : 'Loose ball…',
+      quality >= 0.92 ? 'perfect' : quality >= 0.7 ? 'good' : 'bad');
+    GCC.audio.whistle();
+    proceedDelivery(delivery);
+  }
 
   function bowlChosen(delivery) {
     if (!match || match.phase !== 'playing' || turn.resolved) return;
+    startReleaseMeter(delivery);
+  }
+
+  function proceedDelivery(delivery) {
+    if (!match || match.phase !== 'playing') return;
     showControls(null);
     if (match.mode === 'local') {
+      scene.phase = 'idle';
+      scene.phaseStart = performance.now();
       els.passTitle.textContent = 'Pass to ' + playerLabel(match.batting);
       els.passText.textContent = teamOf(match.batting).name + ' to bat. Watch the ball and time your shot!';
       showPanel(els.pass);
-      passCallback = function () { showPanel(null); startDelivery(delivery); };
+      passCallback = function () { showPanel(null); startDelivery(delivery, { runupMs: 850 }); };
     } else if (match.mode === 'online' && match.role === 'guest') {
       // Guest bowler: host runs the delivery and echoes it back to start both animations.
       GCC.net.send({ type: 'delivery_choice', ballSeq: turn.ballSeq, delivery: delivery });
       showWaiting('Bowling…');
     } else if (match.mode === 'online' && match.role === 'host') {
       GCC.net.send({ type: 'delivery_start', ballSeq: turn.ballSeq, delivery: delivery });
-      startDelivery(delivery);
+      startDelivery(delivery, { runupMs: 340 });
     } else {
-      startDelivery(delivery);
+      startDelivery(delivery, { runupMs: 340 });
     }
   }
 
-  function startDelivery(delivery) {
+  function startDelivery(delivery, opts) {
+    opts = opts || {};
     if (!match) return;
     clearTimers();
     turn.delivery = delivery;
@@ -508,7 +622,11 @@
     scene.swingStartedAt = 0;
     scene.phase = 'runup';
     scene.phaseStart = performance.now();
-    scene.runupMs = 850;
+    scene.runupMs = opts.runupMs || 1250;
+    scene.shotLoft = false;
+    scene.prevWicket = false;
+    scene.showLandingMarker = true;
+    hideReleaseMeter();
     scene.deliveryMs = profile.duration;
     scene.showTimingRing = humanBatting();
     setCommentary(null);
@@ -544,6 +662,7 @@
       setTimer(function () {
         if (turn.aiShot) {
           scene.shotDirection = turn.aiShot.direction;
+          scene.shotLoft = !!turn.aiShot.loft;
           scene.swingStartedAt = performance.now();
         }
       }, Math.max(releaseAt + 150, aiAt));
@@ -576,9 +695,14 @@
     if (timing < -750) return; // far too early — treat as accidental
     turn.shotTaken = true;
     scene.shotDirection = direction;
+    scene.shotLoft = !!turn.loftHeld && direction !== 'defend' && direction !== 'leave';
     scene.swingStartedAt = now;
     GCC.audio.unlock();
-    var shot = { direction: direction, timing: Math.round(timing) };
+    var shot = {
+      direction: direction,
+      timing: direction === 'leave' ? 0 : Math.round(timing),
+      loft: scene.shotLoft
+    };
 
     if (match.mode === 'online' && match.role === 'guest') {
       GCC.net.send({ type: 'shot', ballSeq: turn.ballSeq, shot: shot });
@@ -589,6 +713,18 @@
     var delay = Math.max(0, turn.contactTime - 30 - now);
     setTimer(function () { resolveBall(shot); }, delay);
   }
+
+  function setLoft(on) {
+    turn.loftHeld = !!on;
+    els.btnLoft.classList.toggle('active', turn.loftHeld);
+    els.btnLoft.setAttribute('aria-pressed', String(turn.loftHeld));
+  }
+  ['pointerdown'].forEach(function (ev) {
+    els.btnLoft.addEventListener(ev, function (e) { e.preventDefault(); GCC.audio.unlock(); setLoft(true); });
+  });
+  ['pointerup', 'pointerleave', 'pointercancel'].forEach(function (ev) {
+    els.btnLoft.addEventListener(ev, function () { setLoft(false); });
+  });
 
   document.querySelectorAll('.shot-btn').forEach(function (btn) {
     btn.addEventListener('pointerdown', function (e) {
@@ -601,11 +737,11 @@
 
   // Swipe / tap on the pitch to bat.
   var pointerStart = null;
-  canvas.addEventListener('pointerdown', function (e) {
+  stage.addEventListener('pointerdown', function (e) {
     GCC.audio.unlock();
     pointerStart = { x: e.clientX, y: e.clientY, t: performance.now() };
   });
-  canvas.addEventListener('pointerup', function (e) {
+  stage.addEventListener('pointerup', function (e) {
     if (!pointerStart) return;
     var dx = e.clientX - pointerStart.x;
     var dy = e.clientY - pointerStart.y;
@@ -620,8 +756,13 @@
     else playShot(dy < 0 ? 'straight' : 'defend');
   });
 
+  document.addEventListener('keyup', function (e) {
+    if (e.key.toLowerCase() === 'shift') setLoft(false);
+  });
   document.addEventListener('keydown', function (e) {
     var key = e.key.toLowerCase();
+    if (key === 'shift') { setLoft(true); return; }
+    if (key === 'c') { cycleCamera(); return; }
     if (['arrowleft', 'arrowright', 'arrowup', 'arrowdown', ' '].includes(key)) e.preventDefault();
     GCC.audio.unlock();
     if (!els.help.classList.contains('hidden')) return;
@@ -633,6 +774,10 @@
     if (!match || match.phase !== 'playing') return;
 
     var bowlingVisible = !els.controlsBowling.classList.contains('hidden');
+    if (bowlingVisible && turn.meterActive) {
+      if (key === ' ' || key === 'enter') els.btnBowl.click();
+      return;
+    }
     if (bowlingVisible) {
       var lines = { '1': -2, '2': -1, '3': 0, '4': 1, '5': 2 };
       var lengths = { q: 'yorker', w: 'full', e: 'good', r: 'short' };
@@ -642,6 +787,9 @@
       } else if (lengths[key]) {
         turn.delivery.length = lengths[key];
         setSegmented('bowl-length', 'length', lengths[key]);
+        updateDeliveryPreview();
+      } else if (key === 'f') {
+        setSlower(!turn.slower);
       } else if (key === ' ' || key === 'enter') {
         els.btnBowl.click();
       }
@@ -651,7 +799,7 @@
       arrowleft: 'off', a: 'off',
       arrowright: 'leg', d: 'leg',
       arrowup: 'straight', w: 'straight', ' ': 'straight',
-      arrowdown: 'defend', s: 'defend'
+      arrowdown: 'defend', s: 'defend', l: 'leave'
     };
     if (shots[key]) playShot(shots[key]);
   });
@@ -677,12 +825,29 @@
     playOutcome(outcome, shot ? shot.direction : null, events);
   }
 
+  function outcomeDuration(outcome) {
+    if (!outcome) return 2200;
+    if (outcome.runs === 6) return 3300;
+    if (outcome.wicket) return 3100;
+    if (outcome.runs === 4) return 3000;
+    if (outcome.runs >= 1 && outcome.runs <= 3) return 3300; // running between wickets
+    return 2200;
+  }
   function playOutcome(outcome, shotDirection, events) {
     scene.phase = 'outcome';
     scene.phaseStart = performance.now();
-    scene.outcomeMs = 1150;
+    scene.outcomeMs = outcomeDuration(outcome);
     scene.outcome = outcome;
+    scene.outcomeSeq = match ? match.ballSeq : scene.outcomeSeq + 1;
     scene.shotDirection = shotDirection;
+    scene.shotLoft = !!outcome.loft;
+    scene.showLandingMarker = false;
+    if (outcome.timingLabel) {
+      var cls = outcome.timingLabel.indexOf('Perfect') === 0 ? 'perfect'
+        : outcome.timingLabel.indexOf('Good') === 0 ? 'good' : 'bad';
+      showTimingFeedback(
+        (outcome.shotName ? outcome.shotName + ' · ' : '') + outcome.timingLabel, cls);
+    }
     if (shotDirection && !scene.swingStartedAt) scene.swingStartedAt = performance.now() - 120;
     scene.showTimingRing = false;
     scene.excitement = outcome.runs >= 4 || outcome.wicket ? 1 : 0.35;
@@ -709,7 +874,7 @@
       else if (match.phase === 'result') showResult();
       else if (match.phase === 'break') showBreak();
       else nextBall();
-    }, 2100);
+    }, scene.outcomeMs + 450);
   }
 
   /* ---------------- Innings break & result ---------------- */
@@ -826,6 +991,9 @@
   function leaveToMenu(notifyOpponent) {
     intentionalLeave = true;
     clearTimers();
+    hideReleaseMeter();
+    setLoft(false);
+    scene.menuMode = true;
     if (notifyOpponent && match && match.mode === 'online') {
       GCC.net.send({ type: 'leave' });
     }
@@ -991,10 +1159,12 @@
       if (match.phase !== 'playing' || msg.ballSeq !== turn.ballSeq || turn.resolved) return;
       if (msg.shot) {
         scene.shotDirection = msg.shot.direction;
+        scene.shotLoft = !!msg.shot.loft;
         if (!scene.swingStartedAt) scene.swingStartedAt = performance.now();
         var shot = {
           direction: msg.shot.direction,
-          timing: GCC.clamp(msg.shot.timing || 0, -800, 800)
+          timing: GCC.clamp(msg.shot.timing || 0, -800, 800),
+          loft: !!msg.shot.loft
         };
         resolveBall(shot);
       } else {
@@ -1192,7 +1362,7 @@
     if (msg.type === 'delivery_start') {
       if (match.phase === 'playing') {
         turn.ballSeq = msg.ballSeq;
-        startDelivery(msg.delivery);
+        startDelivery(msg.delivery, { runupMs: iAmBatting() ? 1250 : 340 });
       }
     } else if (msg.type === 'outcome') {
       var events = {
@@ -1218,6 +1388,21 @@
     }
   }
 
+  /* ---------------- Camera toggle ---------------- */
+  var CAMERA_NAMES = { broadcast: 'Broadcast', batting: 'Batting', wide: 'Wide' };
+  function cycleCamera() {
+    GCC.audio.unlock();
+    if (GCC.render3d) {
+      var mode = GCC.render3d.cycleCamera();
+      els.btnCamera.title = 'Camera: ' + CAMERA_NAMES[mode] + ' (C)';
+      toast('Camera: ' + CAMERA_NAMES[mode], true);
+    } else {
+      toast('3D camera unavailable — 2D fallback view', true);
+    }
+    GCC.audio.click();
+  }
+  els.btnCamera.addEventListener('click', cycleCamera);
+
   /* ---------------- Canvas sizing + render loop ---------------- */
   var viewW = 0, viewH = 0;
   function resize() {
@@ -1229,6 +1414,7 @@
     canvas.style.width = viewW + 'px';
     canvas.style.height = viewH + 'px';
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    if (GCC.render3d) GCC.render3d.resize(viewW, viewH);
     updateReserve();
   }
   window.addEventListener('resize', resize);
@@ -1236,7 +1422,14 @@
 
   function frame(now) {
     scene.excitement = Math.max(0, scene.excitement - 0.004);
-    GCC.render.draw(ctx, viewW, viewH, scene, now);
+    if (turn.meterActive) {
+      els.meterNeedle.style.left = (meterPosition(now) * 100) + '%';
+    }
+    if (GCC.render3d) {
+      GCC.render3d.draw(scene, now);
+    } else {
+      GCC.render.draw(ctx, viewW, viewH, scene, now);
+    }
     requestAnimationFrame(frame);
   }
 

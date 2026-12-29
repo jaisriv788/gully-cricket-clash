@@ -648,7 +648,7 @@
     } else if (out.wicket && out.dismissal === 'caught') {
       to = { x: L.cx - L.W * 0.21, y: L.farY - L.batH * 0.55, r: from.r * 0.9 };
       arc = 0.16;
-    } else if (out.extra === 'wide' || !dir) {
+    } else if (out.extra === 'wide' || !dir || dir === 'leave') {
       to = { x: keeper.gloveX, y: keeper.gloveY, r: from.r };
       arc = 0.01;
     } else if (out.runs === 6) {

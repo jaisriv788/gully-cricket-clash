@@ -98,7 +98,8 @@
 
   /* ---------------- Delivery profile ----------------
      delivery: { line:-2..2, length:'yorker'|'full'|'good'|'short',
-                 type:'fast'|'yorker'|'bouncer'|'spin' } */
+                 type:'fast'|'yorker'|'bouncer'|'spin',
+                 slower?:bool, release?:0..1 (release-meter quality) } */
   GCC.deliveryProfile = function (d) {
     var duration, difficulty;
     switch (d.type) {
@@ -112,7 +113,14 @@
     if (d.length === 'full')   { difficulty -= 0.03; }
     // A wide line is harder to reach but easier to leave.
     difficulty += Math.abs(d.line) * 0.035;
-    return { duration: duration, difficulty: difficulty };
+    // Slower ball: arrives later than the batsman expects.
+    if (d.slower) { duration += 300; difficulty += 0.045; }
+    // Release-meter quality: a perfect release is quicker and harder to
+    // hit; a poor release is a loose ball the batsman can punish.
+    var release = (typeof d.release === 'number') ? GCC.clamp(d.release, 0, 1) : 0.72;
+    duration -= Math.round((release - 0.7) * 110);
+    difficulty += (release - 0.72) * 0.24;
+    return { duration: duration, difficulty: difficulty, release: release };
   };
 
   function idealDirection(line) {
@@ -120,6 +128,63 @@
     if (line >= 1) return 'leg';
     return 'straight';
   }
+  GCC.idealDirection = idealDirection;
+
+  /* Which shot the batsman is playing, and how suitable it is for this
+     delivery. Real cricket logic: drive full balls, pull/cut short balls,
+     sweep spin, dig out yorkers, don't hit across the line. */
+  GCC.shotSuitability = function (delivery, direction, loft) {
+    var d = delivery;
+    var name, score = 0;
+    var ideal = idealDirection(d.line);
+    if (direction === 'defend') {
+      name = d.type === 'bouncer' ? 'Duck / block' : 'Defensive block';
+      score = 0.03;
+      if (d.length === 'yorker' || d.type === 'yorker') score += 0.1;
+      if (d.type === 'spin') score += 0.04;
+      if (d.type === 'bouncer') score -= 0.02;
+      return { name: name, score: score };
+    }
+    if (direction === 'leave') return { name: 'Leave', score: 0 };
+    if (direction === 'off') {
+      name = (d.length === 'short' || d.type === 'bouncer') ? 'Cut shot'
+        : d.length === 'full' ? 'Cover drive' : 'Square drive';
+    } else if (direction === 'leg') {
+      name = (d.length === 'short' || d.type === 'bouncer') ? (loft ? 'Hook shot' : 'Pull shot')
+        : d.type === 'spin' ? 'Sweep shot'
+        : d.length === 'full' ? 'Flick off the pads' : 'Worked to leg';
+    } else {
+      name = (d.length === 'yorker' || d.type === 'yorker') ? 'Dig out'
+        : d.length === 'full' ? 'Straight drive'
+        : d.line >= 1 ? 'On drive' : 'Straight drive';
+    }
+    if (direction === ideal) score += 0.08;
+    else if (direction === 'straight') score += 0.015;
+    else score -= 0.17; // hitting across the line to the wrong side
+    if (d.length === 'yorker' || d.type === 'yorker') {
+      score += direction === 'straight' ? 0.03 : -0.15;
+    } else if (d.length === 'full') {
+      score += direction === 'straight' ? 0.1 : 0.07;
+    } else if (d.length === 'short' || d.type === 'bouncer') {
+      score += direction === 'leg' ? 0.12 : direction === 'off' ? 0.08 : -0.17;
+    } else { // good length: respect it
+      score += direction === ideal ? 0.03 : -0.03;
+    }
+    if (d.type === 'spin') {
+      score += direction === 'leg' ? 0.1 : direction === 'straight' ? 0.05 : 0.01;
+    }
+    if (Math.abs(d.line) === 2 && direction === ideal) score += 0.05;
+    if (loft) score += score > 0.05 ? 0.03 : -0.05; // lofting the wrong ball is reckless
+    return { name: name, score: GCC.clamp(score, -0.3, 0.24) };
+  };
+
+  GCC.timingLabel = function (timing) {
+    var a = Math.abs(timing);
+    if (a <= 45) return 'Perfect timing!';
+    if (a <= 100) return 'Good timing';
+    if (a <= 175) return timing < 0 ? 'A bit early' : 'A bit late';
+    return timing < 0 ? 'Way too early' : 'Way too late';
+  };
 
   var COMMENTARY = {
     six:    ['Launched into the stands! Massive six!', 'That is huge — straight over the rope!', 'Clean as a whistle, six runs!'],
@@ -135,20 +200,29 @@
   };
 
   /* Compute the outcome of one ball.
-     shot: null (no shot) or { direction:'off'|'straight'|'leg'|'defend',
-                               timing: ms relative to ideal contact (neg = early) }
+     shot: null (no shot) or { direction:'off'|'straight'|'leg'|'defend'|'leave',
+                               timing: ms relative to ideal contact (neg = early),
+                               loft?:bool }
      opts: { freeHit:boolean }
-     Returns { runs, wicket, dismissal, extra, legal, quality, banner, commentary } */
+     Returns { runs, wicket, dismissal, extra, legal, quality, banner,
+               commentary, shotName, timingLabel, suitability } */
   GCC.computeOutcome = function (delivery, shot, opts) {
     opts = opts || {};
     var profile = GCC.deliveryProfile(delivery);
     var rng = Math.random;
-    var out = { runs: 0, wicket: false, dismissal: null, extra: null, legal: true, quality: 0, banner: null, commentary: '' };
+    var out = {
+      runs: 0, wicket: false, dismissal: null, extra: null, legal: true,
+      quality: 0, banner: null, commentary: '',
+      shotName: shot ? GCC.shotSuitability(delivery, shot.direction, shot.loft).name : 'No shot',
+      timingLabel: shot && shot.direction !== 'leave' ? GCC.timingLabel(shot.timing || 0) : null,
+      suitability: shot ? GCC.shotSuitability(delivery, shot.direction, shot.loft).score : 0,
+      loft: !!(shot && shot.loft)
+    };
 
     var isWideLine = Math.abs(delivery.line) === 2;
 
-    /* --- No shot offered --- */
-    if (!shot) {
+    /* --- No shot offered / deliberate leave --- */
+    if (!shot || shot.direction === 'leave') {
       if (isWideLine) {
         out.extra = 'wide'; out.legal = false; out.runs = 1;
         out.banner = 'WIDE'; out.commentary = GCC.pick(COMMENTARY.wide);
@@ -172,18 +246,12 @@
       return finish(out, delivery, opts);
     }
 
-    /* --- Shot quality: timing + direction matchup - delivery difficulty --- */
+    /* --- Shot quality: timing + shot suitability - delivery difficulty --- */
     var timingWindow = delivery.type === 'spin' ? 215 : 175; // spin is slower, easier to time
     var timingScore = Math.exp(-Math.pow(shot.timing / timingWindow, 2)); // 1 = perfect
-    var ideal = idealDirection(delivery.line);
-    var matchup = 0;
-    if (shot.direction === 'defend') matchup = 0.02;
-    else if (shot.direction === ideal) matchup = 0.09;
-    else if (shot.direction === 'straight') matchup = 0.02;
-    else matchup = -0.16; // hitting across the line to the wrong side
-    if (delivery.type === 'yorker' && shot.direction !== 'defend' && shot.direction !== 'straight') matchup -= 0.12;
-    if (delivery.type === 'bouncer' && shot.direction === 'leg') matchup += 0.08; // the pull shot
-    if (delivery.type === 'bouncer' && shot.direction === 'straight') matchup -= 0.1;
+    // The slower ball deceives: swinging early at it is punished extra.
+    if (delivery.slower && shot.timing < -70) timingScore *= 0.72;
+    var matchup = out.suitability * 0.78;
 
     var quality = timingScore + matchup - profile.difficulty + GCC.rand(-0.045, 0.045);
     quality = GCC.clamp(quality, -0.2, 1.15);
@@ -208,30 +276,47 @@
       return finish(out, delivery, opts);
     }
 
-    /* Attacking shot */
+    /* Attacking shot. Lofting raises both the six chance and the
+       caught-in-the-deep risk when the contact is not clean. */
     var r = rng();
-    if (quality >= 0.96) {
-      var canSix = (shot.direction === 'straight' || shot.direction === 'leg') &&
-                   delivery.length !== 'yorker';
+    var loft = !!shot.loft;
+    if (quality >= 0.99) {
+      var canSix = delivery.length !== 'yorker' &&
+        (loft || shot.direction === 'straight' || shot.direction === 'leg');
       var sixP = (delivery.length === 'full' || delivery.length === 'short' || delivery.type === 'spin') ? 0.7 : 0.42;
+      if (loft) sixP = Math.min(0.92, sixP + 0.3);
       if (canSix && r < sixP) { out.runs = 6; out.banner = 'SIX!'; out.commentary = GCC.pick(COMMENTARY.six); }
       else { out.runs = 4; out.banner = 'FOUR!'; out.commentary = GCC.pick(COMMENTARY.four); }
-    } else if (quality >= 0.84) {
+    } else if (quality >= 0.88) {
       // Near-perfect timing launched straight or to leg can clear the rope.
-      if (Math.abs(shot.timing) < 45 && shot.direction !== 'off' &&
-          delivery.length !== 'yorker' && r < 0.3) {
+      var launchP = loft ? 0.62 : 0.3;
+      if (Math.abs(shot.timing) < 60 && (loft || shot.direction !== 'off') &&
+          delivery.length !== 'yorker' && r < launchP) {
         out.runs = 6; out.banner = 'SIX!'; out.commentary = GCC.pick(COMMENTARY.six);
+      } else if (loft && r < launchP + 0.1) {
+        out.wicket = true; out.dismissal = 'caught';
+        out.banner = 'WICKET!'; out.commentary = 'Launched it… but not enough! Caught in the deep!';
       } else if (r < 0.72) { out.runs = 4; out.banner = 'FOUR!'; out.commentary = GCC.pick(COMMENTARY.four); }
       else if (r < 0.9) { out.runs = 2; out.commentary = GCC.pick(COMMENTARY.runs); }
       else { out.runs = 3; out.commentary = 'Chased down just inside the rope — three runs!'; }
     } else if (quality >= 0.68) {
-      out.runs = r < 0.45 ? 2 : 1;
-      out.commentary = GCC.pick(COMMENTARY.runs);
+      if (loft && r < 0.2) {
+        out.wicket = true; out.dismissal = 'caught';
+        out.banner = 'WICKET!'; out.commentary = 'Skied the lofted shot — taken in the deep!';
+      } else {
+        out.runs = r < 0.45 ? 2 : 1;
+        out.commentary = GCC.pick(COMMENTARY.runs);
+      }
     } else if (quality >= 0.5) {
-      out.runs = r < 0.55 ? 1 : 0;
-      out.commentary = out.runs ? GCC.pick(COMMENTARY.runs) : GCC.pick(COMMENTARY.dot);
+      if (loft && r < 0.3) {
+        out.wicket = true; out.dismissal = 'caught';
+        out.banner = 'WICKET!'; out.commentary = GCC.pick(COMMENTARY.caught);
+      } else {
+        out.runs = r < 0.55 ? 1 : 0;
+        out.commentary = out.runs ? GCC.pick(COMMENTARY.runs) : GCC.pick(COMMENTARY.dot);
+      }
     } else if (quality >= 0.34) {
-      if (r < 0.16) {
+      if (r < (loft ? 0.34 : 0.16)) {
         out.wicket = true; out.dismissal = 'caught';
         out.banner = 'WICKET!'; out.commentary = GCC.pick(COMMENTARY.caught);
       } else {
@@ -258,7 +343,10 @@
 
   // No-ball + free-hit adjustments applied to every outcome.
   function finish(out, delivery, opts) {
-    var noBallChance = delivery.type === 'spin' ? 0.008 : 0.03;
+    // Overstepping is likelier when the bowler's release was poor.
+    var release = (typeof delivery.release === 'number') ? delivery.release : 0.72;
+    var noBallChance = delivery.type === 'spin' ? 0.008
+      : release < 0.35 ? 0.075 : release > 0.9 ? 0.014 : 0.03;
     if (!out.extra && Math.random() < noBallChance) {
       out.extra = 'noball';
       out.legal = false;
@@ -289,7 +377,8 @@
     state.freeHit = !!outcome.freeHitNext;
     state.lastOutcome = {
       runs: outcome.runs, wicket: outcome.wicket, dismissal: outcome.dismissal,
-      extra: outcome.extra, commentary: outcome.commentary, banner: outcome.banner
+      extra: outcome.extra, commentary: outcome.commentary, banner: outcome.banner,
+      shotName: outcome.shotName || null, timingLabel: outcome.timingLabel || null
     };
 
     var chip = outcome.extra === 'wide' ? 'wd'
@@ -380,7 +469,12 @@
       : type === 'bouncer' ? 'short'
       : type === 'spin' ? GCC.pick(['full', 'good', 'good'])
       : GCC.pick(['good', 'good', 'full', 'short']);
-    return { line: line, length: length, type: type };
+    // Release quality + the occasional slower ball, by difficulty.
+    var relMean = diff === 'hard' ? 0.82 : diff === 'easy' ? 0.52 : 0.68;
+    var release = GCC.clamp(GCC.gauss(relMean, 0.16), 0.08, 0.99);
+    var slower = (type === 'fast' || type === 'yorker') &&
+      Math.random() < (diff === 'hard' ? 0.2 : 0.12);
+    return { line: line, length: length, type: type, release: release, slower: slower };
   };
 
   GCC.aiShot = function (state, delivery) {
@@ -401,12 +495,17 @@
     if (Math.random() < defendP) {
       return { direction: 'defend', timing: GCC.gauss(0, sigma * 0.8) };
     }
-    if (Math.abs(delivery.line) === 2 && Math.random() < 0.45) return null; // leave the wide
+    if (Math.abs(delivery.line) === 2 && Math.random() < 0.45) {
+      return { direction: 'leave', timing: 0 }; // leave the wide
+    }
     var ideal = idealDirection(delivery.line);
     var direction = Math.random() < 0.72 ? ideal : GCC.pick(['off', 'straight', 'leg']);
-    // Aggressive batsmen swing a touch early going for the big shot.
+    // Aggressive batsmen swing a touch early going for the big shot,
+    // and loft when chasing hard or when the ball is in the slot.
     var mean = aggression > 0.75 ? -15 : 0;
-    return { direction: direction, timing: GCC.gauss(mean, sigma) };
+    var loft = direction !== 'defend' && delivery.length !== 'yorker' &&
+      Math.random() < (aggression > 0.7 ? 0.45 : aggression > 0.45 ? 0.18 : 0.06);
+    return { direction: direction, timing: GCC.gauss(mean, sigma), loft: loft };
   };
 
   // Node test support (ignored in the browser).
