@@ -1,4 +1,11 @@
-/* Gully Cricket Clash — scene3d.js (v4)
+/* Gully Cricket Clash — scene3d.js (v5)
+   V5: the default 'broadcast' camera is reframed batsman-prominent
+   (landscape-first: tighter telephoto behind the bowler so the striker
+   reads large with bowler + pitch still in frame; portrait pulls back
+   wider). Camera mode names and cycle order are unchanged
+   (broadcast -> batting -> wide) for back-compat. Delivery variations,
+   pitch-type tints (setPitch), celebrations and generic player
+   identity touches are layered on the v4 choreography.
    Real-time 3D night-broadcast scene built with Three.js: perspective
    stadium, jointed procedural players (run-up, delivery stride, shot
    swings, keeper takes, fielder chases, running between wickets),
@@ -51,8 +58,8 @@ export function createScene3D(THREE, canvas, opts) {
 
   var scene = new THREE.Scene();
   scene.fog = new THREE.Fog(0x1d2c50, 95, 250);
-  var camera = new THREE.PerspectiveCamera(47, 1.6, 0.1, 500);
-  camera.position.set(2.4, 8, 29);
+  var camera = new THREE.PerspectiveCamera(38, 1.6, 0.1, 500);
+  camera.position.set(1.9, 5.0, 23);
   scene.add(camera); // so replay letterbox bars can ride the camera
 
   /* Night-match lighting rig: warm floodlight key (the only shadow
@@ -313,6 +320,8 @@ export function createScene3D(THREE, canvas, opts) {
   /* ---------------- stadium ---------------- */
   var BOUNDARY_X = 60, BOUNDARY_Z = 66;
   var boardMats = [], towerGlows = [], ledMat = null, screenGlow = null;
+  var groundMat = null, apronMat = null, pitchMat = null;
+  var pitchCracks = null, pitchSheen = null;
   (function buildStadium() {
     // Dusk sky dome.
     var skyMat = new THREE.ShaderMaterial({
@@ -334,33 +343,56 @@ export function createScene3D(THREE, canvas, opts) {
     scene.add(new THREE.Mesh(new THREE.SphereGeometry(300, 24, 16), skyMat));
 
     // Outfield.
-    var ground = new THREE.Mesh(
-      new THREE.CircleGeometry(74, 64),
-      new THREE.MeshStandardMaterial({ map: grassTex, roughness: 1 })
-    );
+    groundMat = new THREE.MeshStandardMaterial({ map: grassTex, roughness: 1 });
+    var ground = new THREE.Mesh(new THREE.CircleGeometry(74, 64), groundMat);
     ground.rotation.x = -Math.PI / 2;
     ground.scale.set(1, 1.1, 1);
     ground.receiveShadow = true;
     scene.add(ground);
     // Apron beyond the rope.
-    var apron = new THREE.Mesh(
-      new THREE.CircleGeometry(96, 48),
-      new THREE.MeshStandardMaterial({ color: 0x256b33, roughness: 1 })
-    );
+    apronMat = new THREE.MeshStandardMaterial({ color: 0x256b33, roughness: 1 });
+    var apron = new THREE.Mesh(new THREE.CircleGeometry(96, 48), apronMat);
     apron.rotation.x = -Math.PI / 2;
     apron.position.y = -0.03;
     apron.scale.set(1, 1.1, 1);
     scene.add(apron);
 
     // Pitch strip.
-    var pitch = new THREE.Mesh(
-      new THREE.PlaneGeometry(3.05, 20.6),
-      new THREE.MeshStandardMaterial({ map: pitchTex, roughness: 0.95 })
-    );
+    pitchMat = new THREE.MeshStandardMaterial({ map: pitchTex, roughness: 0.95 });
+    var pitch = new THREE.Mesh(new THREE.PlaneGeometry(3.05, 20.6), pitchMat);
     pitch.rotation.x = -Math.PI / 2;
     pitch.position.y = 0.02;
     pitch.receiveShadow = true;
     scene.add(pitch);
+    // Dusty-pitch crack overlay + hard-pitch sheen (toggled by setPitch).
+    var crackPts = [];
+    var crackRnd = seededRandom(7331);
+    for (var ci = 0; ci < 90; ci++) {
+      var cxp = (crackRnd() - 0.5) * 2.7, czp = (crackRnd() - 0.5) * 19;
+      var cSeg = 2 + Math.floor(crackRnd() * 3);
+      for (var cs = 0; cs < cSeg; cs++) {
+        var nxp = cxp + (crackRnd() - 0.5) * 0.7, nzp = czp + (crackRnd() - 0.5) * 1.1;
+        crackPts.push(cxp, 0.035, czp, nxp, 0.035, nzp);
+        cxp = nxp; czp = nzp;
+      }
+    }
+    var crackGeo = new THREE.BufferGeometry();
+    crackGeo.setAttribute('position',
+      new THREE.BufferAttribute(new Float32Array(crackPts), 3));
+    pitchCracks = new THREE.LineSegments(crackGeo, new THREE.LineBasicMaterial({
+      color: 0x6e4a22, transparent: true, opacity: 0.55, depthWrite: false
+    }));
+    pitchCracks.visible = false;
+    scene.add(pitchCracks);
+    pitchSheen = new THREE.Mesh(
+      new THREE.PlaneGeometry(2.85, 20.2),
+      new THREE.MeshBasicMaterial({
+        color: 0xffffff, transparent: true, opacity: 0.1, depthWrite: false
+      }));
+    pitchSheen.rotation.x = -Math.PI / 2;
+    pitchSheen.position.y = 0.032;
+    pitchSheen.visible = false;
+    scene.add(pitchSheen);
 
     // Boundary rope (ellipse tube).
     var ropePts = [];
@@ -521,6 +553,49 @@ export function createScene3D(THREE, canvas, opts) {
     });
   })();
 
+  /* ---------------- pitch type (v5) ----------------
+     state.pitch {type:'flat'|'green'|'dusty'|'hard'} (or pitchType /
+     a bare string) tints pitch + outfield. setPitch accepts a type
+     string, a {type} object, or a whole state object; draw() also
+     auto-reads it from state when present. Unknown/absent keeps the
+     current surface. Returns the applied type. */
+  var PITCH_TINTS = {
+    flat:  { pitch: 0xf7ecd2, grass: 0xe9eedd, apron: 0x2c7340, roughness: 0.95, label: 'Flat' },
+    green: { pitch: 0xa9c98b, grass: 0x8fd694, apron: 0x1e6b34, roughness: 0.9, label: 'Green' },
+    dusty: { pitch: 0xc99a5e, grass: 0xd8c08e, apron: 0x7a7a3c, roughness: 1, label: 'Dusty' },
+    hard:  { pitch: 0xe9d9ae, grass: 0xcfe3bd, apron: 0x2a6e3e, roughness: 0.5, label: 'Hard' }
+  };
+  var currentPitchType = 'flat';
+  function normalizePitchType(raw) {
+    if (raw == null) return null;
+    var id = String(raw).toLowerCase().replace(/[\s_]+/g, '-');
+    if (id === 'green' || id === 'green-top' || id === 'seaming') return 'green';
+    if (id === 'dusty' || id === 'dry' || id === 'turning' || id === 'worn') return 'dusty';
+    if (id === 'hard' || id === 'bouncy' || id === 'shiny') return 'hard';
+    if (id === 'flat' || id === 'batting' || id === 'true') return 'flat';
+    return null;
+  }
+  function setPitch(input) {
+    var raw = null;
+    if (typeof input === 'string') raw = input;
+    else if (input && typeof input === 'object') {
+      raw = (input.pitch && typeof input.pitch === 'object' ? input.pitch.type
+          : typeof input.pitch === 'string' ? input.pitch : null) ||
+        input.pitchType || input.type || input.name || null;
+    }
+    var type = normalizePitchType(raw);
+    if (!type) return currentPitchType;
+    currentPitchType = type;
+    var tint = PITCH_TINTS[type];
+    if (pitchMat) { pitchMat.color.setHex(tint.pitch); pitchMat.roughness = tint.roughness; }
+    if (groundMat) groundMat.color.setHex(tint.grass);
+    if (apronMat) apronMat.color.setHex(tint.apron);
+    if (pitchCracks) pitchCracks.visible = type === 'dusty';
+    if (pitchSheen) pitchSheen.visible = type === 'hard';
+    return currentPitchType;
+  }
+  function getPitch() { return currentPitchType; }
+
   // Animated crowd points in the stands (subtle Mexican-wave bob).
   var crowdPoints, crowdBase, crowdPhase;
   (function buildCrowd() {
@@ -667,20 +742,25 @@ export function createScene3D(THREE, canvas, opts) {
     chestPanel.position.set(0, 0.38, 0.155);
     chestPanel.rotation.x = 0.16;
     chestPanel.scale.set(1.5, 1, 0.45);
-    // Back number.
-    var numberTex = null;
+    // Back number (redrawn by setNumber when identity data arrives).
+    var numberTex = null, numberCtx = null;
+    function drawNumber(n) {
+      if (!numberCtx) return;
+      numberCtx.clearRect(0, 0, 128, 128);
+      numberCtx.fillStyle = 'rgba(255,255,255,0.95)';
+      numberCtx.font = '900 84px "Segoe UI", system-ui, sans-serif';
+      numberCtx.textAlign = 'center'; numberCtx.textBaseline = 'middle';
+      numberCtx.fillText(String(n), 64, 68);
+      if (numberTex) numberTex.needsUpdate = true;
+    }
     try {
       if (typeof document !== 'undefined' && opts.number) {
         var nc = document.createElement('canvas'); nc.width = nc.height = 128;
-        var nctx = nc.getContext('2d');
-        nctx.clearRect(0, 0, 128, 128);
-        nctx.fillStyle = 'rgba(255,255,255,0.95)';
-        nctx.font = '900 84px "Segoe UI", system-ui, sans-serif';
-        nctx.textAlign = 'center'; nctx.textBaseline = 'middle';
-        nctx.fillText(String(opts.number), 64, 68);
+        numberCtx = nc.getContext('2d');
         numberTex = new THREE.CanvasTexture(nc);
+        drawNumber(opts.number);
       }
-    } catch (e) { numberTex = null; }
+    } catch (e) { numberTex = null; numberCtx = null; }
     if (numberTex) {
       var numPlane = new THREE.Mesh(
         new THREE.PlaneGeometry(0.26, 0.26),
@@ -802,6 +882,15 @@ export function createScene3D(THREE, canvas, opts) {
       root: root, torso: torso, head: head, parts: parts, pads: pads, bat: bat, mats: mats,
       home: V3(), homeRotY: 0, role: opts.role || '',
       pose: null, // smoothed current pose
+      baseSkin: opts.skin || SKIN_TONES[1],
+      baseNumber: opts.number || null,
+      identity: { index: null, skin: opts.skin || SKIN_TONES[1], height: 1, build: 1,
+        handedness: 'right', number: opts.number || null },
+      setNumber: function (n) {
+        if (n == null || n === player.identity.number) return;
+        player.identity.number = n;
+        drawNumber(n);
+      },
       setTeam: function (team) {
         if (!team) return;
         mats.jersey.color.set(team.primary);
@@ -1199,30 +1288,225 @@ export function createScene3D(THREE, canvas, opts) {
     }
   }
 
-  /* ---------------- delivery & outcome geometry ---------------- */
+  /* ---------------- player identity (v5, defensive) ----------------
+     Optional state.players / battingPlayers / bowlingPlayers plus
+     strikerIdx / nonStrikerIdx / bowlerIdx (or striker/bowler player
+     objects, strikerHandedness) vary skin tone, height, build, jersey
+     number and handedness deterministically by index. Generic only:
+     no real players. Absent data restores the cast defaults. */
+  var strikerHandedness = 'right', nonStrikerHandedness = 'right';
+  function handednessOf(player, fallback) {
+    var raw = player && (player.handedness || player.hand || player.battingHand ||
+      player.batHand || player.style);
+    if (raw == null) raw = fallback;
+    if (raw == null) return null;
+    var id = String(raw).toLowerCase();
+    if (id === 'left' || id === 'l' || id === 'lhb' || id.indexOf('left') >= 0) return 'left';
+    if (id === 'right' || id === 'r' || id === 'rhb' || id.indexOf('right') >= 0) return 'right';
+    return null;
+  }
+  function playerListFor(state, batting) {
+    var list = batting
+      ? (state.battingPlayers || state.players)
+      : (state.bowlingPlayers || state.players);
+    if (!Array.isArray(list) || !list.length) return null;
+    if (Array.isArray(list[0])) { // per-team lists
+      var teamIdx = typeof state.batting === 'number' ? state.batting : 0;
+      return list[batting ? teamIdx : 1 - teamIdx] || list[0];
+    }
+    return list;
+  }
+  function identityFor(state, role) {
+    var idx = role === 'striker'
+        ? (state.strikerIdx != null ? state.strikerIdx : state.strikerIndex)
+      : role === 'nonStriker'
+        ? (state.nonStrikerIdx != null ? state.nonStrikerIdx : state.nonStrikerIndex)
+      : (state.bowlerIdx != null ? state.bowlerIdx : state.bowlerIndex);
+    if (role === 'nonStriker' && idx == null && state.strikerIdx != null) {
+      idx = state.strikerIdx + 1;
+    }
+    var direct = role === 'striker' ? (state.strikerPlayer || state.striker)
+      : role === 'nonStriker' ? state.nonStrikerPlayer
+      : (state.bowlerPlayer || state.bowler);
+    var list = playerListFor(state, role !== 'bowler');
+    var player = (direct && typeof direct === 'object') ? direct
+      : (list && typeof idx === 'number') ? list[((idx % list.length) + list.length) % list.length]
+      : null;
+    var handFallback = role === 'striker'
+      ? (state.strikerHandedness || state.batsmanHand || state.handedness)
+      : role === 'nonStriker' ? state.nonStrikerHandedness : null;
+    if (!player && typeof idx !== 'number' && handFallback == null) return null;
+    var seed = typeof idx === 'number' ? Math.abs(Math.round(idx)) : 0;
+    if (player && player.name) { // stable per generic player, not just slot
+      var nameStr = String(player.name);
+      for (var ni = 0; ni < nameStr.length; ni++) seed += nameStr.charCodeAt(ni) * (ni + 3);
+    }
+    var skin = player && (player.skinTone != null ? player.skinTone : player.skin);
+    if (typeof skin === 'number' && skin >= 0 && skin < SKIN_TONES.length) {
+      skin = SKIN_TONES[Math.round(skin)];
+    }
+    if (skin == null) skin = SKIN_TONES[seed % SKIN_TONES.length];
+    var height = player && typeof player.height === 'number' ? player.height : null;
+    height = height == null ? 0.96 + ((seed * 37) % 10) / 100
+      : height > 1.3 ? clamp(height / 1.78, 0.9, 1.1) : clamp(height, 0.9, 1.1);
+    var build = player && player.build;
+    build = typeof build === 'number' ? clamp(build > 1.3 ? build / 80 : build, 0.88, 1.14)
+      : build === 'slim' ? 0.92 : build === 'broad' || build === 'stocky' ? 1.1
+      : build === 'athletic' ? 1.03
+      : 0.94 + ((seed * 53) % 13) / 100;
+    var number = player
+      ? (player.number != null ? player.number
+        : player.jerseyNumber != null ? player.jerseyNumber
+        : player.jersey != null ? player.jersey
+        : typeof idx === 'number' ? idx + 1 : null)
+      : null;
+    return {
+      index: typeof idx === 'number' ? idx : null,
+      skin: skin, height: height, build: build,
+      handedness: handednessOf(player, handFallback) || 'right',
+      number: number != null ? number : null
+    };
+  }
+  function applyIdentity(player, ident) {
+    var next = ident || {
+      index: null, skin: player.baseSkin, height: 1, build: 1,
+      handedness: 'right', number: player.baseNumber
+    };
+    var key = [next.index, next.skin, next.height.toFixed(3),
+      next.build.toFixed(3), next.handedness, next.number].join('|');
+    if (player._identityKey === key) return next;
+    player._identityKey = key;
+    player.identity = next;
+    if (typeof next.skin === 'number') player.mats.skin.color.setHex(next.skin);
+    else player.mats.skin.color.set(next.skin);
+    player.root.scale.set(next.build, next.height, next.build);
+    if (next.number != null) player.setNumber(next.number);
+    return next;
+  }
+  function applyIdentities(state) {
+    var sIdent = applyIdentity(strikerObj, identityFor(state, 'striker'));
+    var nIdent = applyIdentity(nonStrikerObj, identityFor(state, 'nonStriker'));
+    applyIdentity(bowler, identityFor(state, 'bowler'));
+    strikerHandedness = sIdent.handedness;
+    nonStrikerHandedness = nIdent.handedness;
+  }
+  function strikerBaseX(state) {
+    return (strikerHandedness === 'left' ? -POS.striker.x : POS.striker.x) +
+      (state.creaseX || 0);
+  }
+  // Mirror a generated pose for a left-hand batsman (swap + negate X).
+  function mirrorPoseX(pose) {
+    var swap = function (a, b) {
+      var tx = a.x, ty = a.y, tz = a.z;
+      a.set(-b.x, b.y, b.z); b.set(-tx, ty, tz);
+    };
+    swap(pose.handL, pose.handR);
+    swap(pose.footL, pose.footR);
+    pose.batPos.x = -pose.batPos.x;
+    pose.twist = -pose.twist;
+    pose.headYaw = -pose.headYaw;
+    pose.batRotZ = -pose.batRotZ;
+    pose.batRotY = -pose.batRotY;
+    return pose;
+  }
+
+  /* ---------------- delivery & outcome geometry ----------------
+     V5 variations: delivery may carry variation/variationId (or
+     profile.variation) + power 0..1; otherwise mapped from id/type/
+     length/slower. World X: - = off side, + = leg side (right-hand
+     striker). Inswing/off-spin/googly/off-cutter move toward +X,
+     outswing/leg-spin/leg-cutter toward -X. Swing shifts bounce +
+     contact, spin/cutters turn/seam after the bounce to a shifted
+     contact (the swing pose aims at pts.contact, so bat meets ball).
+     Slower/power warp progress inside the SAME deliveryMs from the
+     state profile, so contact timing is unchanged: slower lags
+     mid-flight and loops, high power is ahead mid-flight. */
+  var VARIATION_LABELS = {
+    'stock': 'Stock ball', 'inswing': 'Inswing', 'outswing': 'Outswing',
+    'off-cutter': 'Off-cutter', 'leg-cutter': 'Leg-cutter', 'slower': 'Slower ball',
+    'yorker': 'Yorker', 'bouncer': 'Bouncer', 'off-spin': 'Off-spin',
+    'leg-spin': 'Leg-spin', 'googly': 'Googly'
+  };
+  function normalizeVariationId(raw) {
+    if (raw == null) return null;
+    var id = String(raw).toLowerCase().replace(/[\s_]+/g, '-');
+    var alias = {
+      'in-swing': 'inswing', 'out-swing': 'outswing', 'swing-in': 'inswing',
+      'swing-out': 'outswing', 'offcutter': 'off-cutter', 'legcutter': 'leg-cutter',
+      'cutter-off': 'off-cutter', 'cutter-leg': 'leg-cutter',
+      'slower-ball': 'slower', 'change-up': 'slower', 'changeup': 'slower',
+      'offbreak': 'off-spin', 'off-break': 'off-spin', 'offie': 'off-spin',
+      'legbreak': 'leg-spin', 'leg-break': 'leg-spin', 'leggie': 'leg-spin',
+      'wrong-un': 'googly', 'wrongun': 'googly', 'spin': 'off-spin',
+      'fast': 'stock', 'pace': 'stock', 'seam': 'stock', 'stock-ball': 'stock',
+      'stock-seam': 'stock'
+    };
+    if (alias[id]) return alias[id];
+    return VARIATION_LABELS[id] ? id : null;
+  }
+  function variationOf(delivery) {
+    var d = delivery || {};
+    var profile = d.profile || d.deliveryProfile || {};
+    var id = normalizeVariationId(d.variation) ||
+      normalizeVariationId(d.variationId) ||
+      normalizeVariationId(profile.variation) ||
+      normalizeVariationId(profile.variationId) ||
+      normalizeVariationId(d.spinType) ||
+      normalizeVariationId(d.id) ||
+      normalizeVariationId(profile.id) ||
+      normalizeVariationId(d.type);
+    if (!id) {
+      id = d.slower ? 'slower'
+        : d.length === 'yorker' ? 'yorker'
+        : d.length === 'short' ? 'bouncer' : 'stock';
+    }
+    if (d.slower && id === 'stock') id = 'slower';
+    var power = typeof d.power === 'number' ? d.power
+      : typeof d.variationPower === 'number' ? d.variationPower
+      : typeof profile.power === 'number' ? profile.power
+      : id === 'slower' ? 0.35
+      : id === 'off-spin' || id === 'leg-spin' || id === 'googly' ? 0.55
+      : id === 'yorker' || id === 'bouncer' ? 0.8 : 0.7;
+    power = clamp(power, 0, 1);
+    return {
+      id: id, power: power, label: VARIATION_LABELS[id],
+      swing: id === 'inswing' ? 1 : id === 'outswing' ? -1 : 0,
+      spin: id === 'off-spin' || id === 'googly' ? 1 : id === 'leg-spin' ? -1 : 0,
+      seam: id === 'off-cutter' ? 1 : id === 'leg-cutter' ? -1 : 0,
+      slower: id === 'slower' || !!d.slower
+    };
+  }
   var deliveryCache = { key: '', pts: null };
   function deliveryPoints(delivery) {
     var d = delivery || { line: 0, length: 'good', type: 'fast' };
+    var info = variationOf(d);
     // Cached: called several times per frame; callers only read it.
-    var cacheKey = [d.aimX, d.aimY, d.line, d.length, d.type].join('|');
+    var cacheKey = [d.aimX, d.aimY, d.line, d.length, d.type,
+      info.id, Math.round(info.power * 100), d.slower ? 1 : 0].join('|');
     if (deliveryCache.pts && deliveryCache.key === cacheKey) return deliveryCache.pts;
     var aimX = typeof d.aimX === 'number' ? d.aimX : (d.line || 0) * 0.27;
     var aimY = typeof d.aimY === 'number' ? d.aimY
       : d.length === 'yorker' ? 0.05 : d.length === 'full' ? 0.27
       : d.length === 'short' ? 0.84 : 0.52;
+    if (info.id === 'yorker') aimY = Math.min(aimY, 0.06); // full, at the toes
+    if (info.id === 'bouncer') aimY = Math.max(aimY, 0.82); // dug in short
     var bounceZ = lerp(-8.85, -1.9, clamp(aimY, 0, 1));
-    var contactY = d.type === 'bouncer' ? 1.52
+    var contactY = info.id === 'bouncer' ? 1.55
+      : info.id === 'yorker' ? 0.15
       : aimY < 0.14 ? 0.16
       : aimY < 0.38 ? 0.42
-      : aimY < 0.68 ? (d.type === 'spin' ? 0.68 : 0.78)
+      : aimY < 0.68 ? (info.spin ? 0.72 : 0.78)
       : 1.22;
+    var swingShift = info.swing * (0.16 + info.power * 0.26);
+    var turnShift = info.spin * (0.2 + info.power * 0.3) +
+      info.seam * (0.1 + info.power * 0.16);
     deliveryCache.key = cacheKey;
     deliveryCache.pts = {
       release: V3(-0.38, 2.14, 9.3),
-      bounce: V3(aimX, 0.055, bounceZ),
-      contact: V3(aimX * 1.04, contactY, -9.02),
+      bounce: V3(aimX + swingShift, 0.055, bounceZ),
+      contact: V3(aimX * 1.04 + swingShift + turnShift, contactY, -9.02),
       bounceT: clamp(0.88 - aimY * 0.36, 0.5, 0.9),
-      aimX: aimX, aimY: aimY
+      aimX: aimX, aimY: aimY, variation: info.id, power: info.power
     };
     return deliveryCache.pts;
   }
@@ -1233,22 +1517,43 @@ export function createScene3D(THREE, canvas, opts) {
   var ballPos = V3(-0.4, 1, 17);
   var ballPrev = ballPos.clone();
   function deliveryBallAt(delivery, pts, t, out) {
-    var d = delivery || { line: 0, type: 'fast' };
-    if (t < pts.bounceT) {
-      var u = t / pts.bounceT;
+    var info = variationOf(delivery);
+    // Progress warp: same start/contact instants, different mid-flight.
+    var warp = (info.power - 0.65) * 0.07;
+    if (info.slower) warp -= 0.12;
+    if (info.spin) warp -= 0.025;
+    var tt = clamp(t + Math.sin(clamp(t, 0, 1) * Math.PI) * warp, 0, 1);
+    if (tt < pts.bounceT) {
+      var u = tt / pts.bounceT;
       out.lerpVectors(pts.release, pts.bounce, u);
-      // Gravity arc: released high, dipping to the pitch.
-      out.y += Math.sin(u * Math.PI) * 0.22 - u * u * 0.1;
-      if (d.type === 'fast' && !d.slower) out.x += Math.sin(u * Math.PI) * 0.16; // swing
-      if (d.slower) out.y += Math.sin(u * Math.PI) * 0.3; // loopier slower ball
+      // Gravity arc; slower loops, spin dips flatter, yorker skids low.
+      var arc = info.slower ? 0.52 : info.spin ? 0.08
+        : info.id === 'yorker' ? 0.1 : 0.22;
+      out.y += Math.sin(u * Math.PI) * arc - u * u * 0.1;
+      // Late curve: path bulges away from the movement direction,
+      // then swings/drifts back across to the shifted bounce point.
+      out.x -= info.swing * (0.14 + info.power * 0.16) * Math.sin(u * Math.PI);
+      out.x -= info.spin * 0.16 * Math.sin(u * Math.PI); // drift
+      out.x -= info.seam * 0.06 * Math.sin(u * Math.PI);
     } else {
-      var v = (t - pts.bounceT) / (1 - pts.bounceT);
+      var v = (tt - pts.bounceT) / (1 - pts.bounceT);
       out.lerpVectors(pts.bounce, pts.contact, v);
-      out.y += Math.sin(v * Math.PI) * (d.type === 'bouncer' ? 0.34 : 0.1);
-      if (d.type === 'spin') out.x += v * v * 0.34 * (d.line >= 0 ? -1 : 1); // turn
-      else out.x += v * 0.05 * (d.line >= 0 ? 1 : -1); // seam
+      var rise = info.id === 'bouncer' ? 0.38
+        : info.id === 'yorker' ? 0.02
+        : info.spin ? 0.17 : info.slower ? 0.18 : 0.1;
+      out.y += Math.sin(v * Math.PI) * rise * (0.7 + info.power * 0.5);
+      // Turn/seam reads as a late deviation toward the shifted contact.
+      out.x -= (info.spin * 0.2 + info.seam * 0.1) * Math.sin(v * Math.PI);
+      if (info.seam) out.x += Math.sin(v * Math.PI * 3) * 0.02; // seam wobble
     }
     return out;
+  }
+  function sampleDelivery(delivery, t) {
+    var pts = deliveryPoints(delivery);
+    var pos = deliveryBallAt(delivery, pts, t, V3());
+    return { x: pos.x, y: pos.y, z: pos.z, bounceT: pts.bounceT,
+      bounce: { x: pts.bounce.x, y: pts.bounce.y, z: pts.bounce.z },
+      contact: { x: pts.contact.x, y: pts.contact.y, z: pts.contact.z } };
   }
 
   /* Outcome plan: where the ball goes, who chases it, whether the
@@ -1426,7 +1731,7 @@ export function createScene3D(THREE, canvas, opts) {
   var lastPhase = '', lastMatchKey = '', shake = 0, prevNow = 0, lastOutcomeSeq = -1;
   var outcomeHandled = false, swapPending = false;
   var cameraMode = 'broadcast';
-  var camPos = V3(2.4, 8, 29), camTarget = V3(0, 1.2, -5), camFov = 47;
+  var camPos = V3(1.9, 5.0, 23), camTarget = V3(0.15, 1.05, -7.2), camFov = 38;
   /* v4 state: replay / interactive / fielding / manual running.
      viewState is a reused shallow copy of the controller state with
      a virtual timeline during replay, so every existing pose system
@@ -1438,6 +1743,86 @@ export function createScene3D(THREE, canvas, opts) {
   var controlledFielder = null, diveStart = -1e12, diveDirX = 0, diveDirZ = 1,
     diveQuality = 0.5, diveCount = 0, fieldingQuality = 0.5;
   var runState = { mode: 'none', frac: 0, total: 0, facing: 0 };
+  /* V5 celebrations: derived from the existing outcome triggers
+     (boundary -> batsman raises bat, wicket -> bowler/fielders,
+     win flags -> whole side + crowd), plus an optional manual
+     triggerCelebration(kind) for result screens. Interactive
+     windows suppress it until the outcome resolves; replays
+     re-celebrate on their virtual timeline. */
+  var manualCelebration = { kind: null, side: 'batting', startedAt: null, durationMs: 3600 };
+  var currentCelebration = { kind: null, side: null, intensity: 0, excitement: 0 };
+  function normalizeCelebrationKind(kind) {
+    if (kind == null) return null;
+    var id = String(kind).toLowerCase();
+    if (id === 'four' || id === 'six' || id === 'boundary') return 'boundary';
+    if (id === 'wicket' || id === 'out') return 'wicket';
+    if (id === 'win' || id === 'won' || id === 'victory' || id === 'result') return 'win';
+    return null;
+  }
+  function triggerCelebration(kind, opts) {
+    opts = opts || {};
+    var normalized = normalizeCelebrationKind(kind);
+    manualCelebration.kind = normalized;
+    manualCelebration.side = opts.side === 'bowling' ? 'bowling' : 'batting';
+    manualCelebration.startedAt = null; // anchored on the next draw
+    manualCelebration.durationMs = opts.durationMs || 3600;
+    if (!normalized) {
+      currentCelebration.kind = null;
+      currentCelebration.side = null;
+      currentCelebration.intensity = 0;
+      currentCelebration.excitement = 0;
+    }
+    return getCelebration();
+  }
+  function getCelebration() {
+    return {
+      kind: currentCelebration.kind, side: currentCelebration.side,
+      intensity: currentCelebration.intensity,
+      excitement: currentCelebration.excitement
+    };
+  }
+  function winSideOf(state) {
+    var out = state.outcome || {};
+    if (state.battingWon === true || out.battingWon === true ||
+        state.winner === 'batting' || state.winnerSide === 'batting') return 'batting';
+    if (state.bowlingWon === true || out.bowlingWon === true ||
+        state.winner === 'bowling' || state.winnerSide === 'bowling') return 'bowling';
+    return 'batting';
+  }
+  function celebrationFor(state, elapsed) {
+    var kind = null, side = null, intensity = 0;
+    var out = state.outcome || {};
+    var isWin = state.phase === 'result' || state.phase === 'win' ||
+      state.matchWon === true || state.win === true || out.win === true ||
+      out.matchWon === true || normalizeCelebrationKind(state.celebration) === 'win' ||
+      (state.celebrate === true && state.phase === 'idle') || // result screen
+      (state.result && state.result.winner != null);
+    if (manualCelebration.kind) {
+      if (manualCelebration.startedAt == null) manualCelebration.startedAt = lastNow;
+      var manualLeft = manualCelebration.durationMs -
+        (lastNow - manualCelebration.startedAt);
+      if (manualLeft > 0) {
+        kind = manualCelebration.kind;
+        side = manualCelebration.side;
+        intensity = clamp(manualLeft / 900, 0.35, 1);
+      } else manualCelebration.kind = null;
+    }
+    if (!kind && isWin && !state.interactive) {
+      kind = 'win'; side = winSideOf(state); intensity = 1;
+    } else if (state.phase === 'outcome' && !state.interactive) {
+      var ot = clamp(elapsed / (state.outcomeMs || 2400), 0, 1);
+      var envelope = smooth(clamp((ot - 0.3) / 0.25, 0, 1)) *
+        (ot > 0.88 ? lerp(1, 0.55, (ot - 0.88) / 0.12) : 1);
+      if (out.runs >= 4) { kind = 'boundary'; side = 'batting'; intensity = envelope; }
+      else if (isWicketOutcome(out)) { kind = 'wicket'; side = 'bowling'; intensity = envelope; }
+    }
+    currentCelebration.kind = kind;
+    currentCelebration.side = side;
+    currentCelebration.intensity = intensity;
+    currentCelebration.excitement = kind
+      ? clamp(0.45 + intensity * 0.55, 0, 1) : 0;
+    return currentCelebration;
+  }
   var planSignature = '', appliedSwapKey = null, outcomeKey = null;
   var ballVel = V3();
   var lastNow = 0;
@@ -1461,6 +1846,18 @@ export function createScene3D(THREE, canvas, opts) {
 
   function bowlerPose(state, now, elapsed, pose) {
     var phase = state.phase;
+    if (currentCelebration.kind === 'win') {
+      idlePose(pose, now, 0.7, 0);
+      if (currentCelebration.side === 'bowling') {
+        pose.handL.set(-0.4, 2.05, 0.22); pose.handR.set(0.4, 2.05, 0.22);
+        pose.hipY += Math.abs(Math.sin(now * 0.012)) * 0.1;
+        pose.lean = 0.04;
+      } else { // hands on head, beaten
+        pose.handL.set(-0.17, 1.62, 0.05); pose.handR.set(0.17, 1.62, 0.05);
+        pose.headPitch = 0.45; pose.lean = 0.2;
+      }
+      return 0;
+    }
     if (phase === 'runup') {
       var rt = clamp(elapsed / (state.runupMs || 1150), 0, 1);
       var runPhase = rt * Math.PI * 8.5;
@@ -1497,6 +1894,14 @@ export function createScene3D(THREE, canvas, opts) {
       );
       pose.handL.set(-0.34, lerp(1.75, 0.95, ft), 0.3);
       var out = state.outcome;
+      if (phase === 'outcome' && currentCelebration.kind === 'boundary' &&
+          elapsed > 650 && !state.interactive) {
+        var deject = smooth((elapsed - 650) / 350);
+        pose.handL.set(lerp(pose.handL.x, -0.17, deject), lerp(pose.handL.y, 1.62, deject), 0.05);
+        pose.handR.set(lerp(pose.handR.x, 0.17, deject), lerp(pose.handR.y, 1.62, deject), 0.05);
+        pose.headPitch = lerp(pose.headPitch, 0.45, deject);
+        pose.lean = lerp(pose.lean, 0.18, deject);
+      }
       var celebrateAt = out && out.dismissal === 'runout'
         ? (state.outcomeMs || 2400) * 0.74 : 500;
       if (phase === 'outcome' && isWicketOutcome(out) && elapsed > celebrateAt && !state.interactive) {
@@ -1610,8 +2015,11 @@ export function createScene3D(THREE, canvas, opts) {
       // contact point for this delivery and crease position.
       var pts = deliveryPoints(state.delivery);
       var creaseX = state.creaseX || 0;
+      // Mirrored pose space for a left-hander: negate so the bat
+      // still meets the ball at its real contact point.
       var contactLocal = V3(
-        pts.contact.x - (POS.striker.x + creaseX),
+        (strikerHandedness === 'left' ? -1 : 1) *
+          (pts.contact.x - strikerBaseX(state)),
         pts.contact.y,
         pts.contact.z - POS.striker.z);
       if (shotId === 'late-cut' || shotId === 'fine-glance') contactLocal.z -= 0.14;
@@ -1700,6 +2108,9 @@ export function createScene3D(THREE, canvas, opts) {
         pose.handL.set(lerp(-0.1, -0.36, ap), lerp(0.95, 2.0, ap), 0.3);
         pose.handR.set(lerp(0.1, 0.36, ap), lerp(0.95, 2.0, ap), 0.3);
         pose.hipY += Math.abs(Math.sin(elapsed * 0.012)) * 0.08 * ap;
+      } else if (currentCelebration.kind === 'boundary' && elapsed > 650) {
+        pose.handL.set(-0.17, 1.6, 0.08); pose.handR.set(0.17, 1.6, 0.08);
+        pose.headPitch = 0.42;
       } else if (Math.abs(line) === 2 && ot < 0.55) { // full-stretch dive
         var dv = Math.sin(clamp(ot / 0.55, 0, 1) * Math.PI);
         pose.hipY = 0.86 - dv * 0.38;
@@ -1709,6 +2120,18 @@ export function createScene3D(THREE, canvas, opts) {
       } else { // gloves together, ball taken / throw return received
         pose.handL.set(-0.09, 0.98, 0.42);
         pose.handR.set(0.09, 0.98, 0.42);
+      }
+      return;
+    }
+    if (currentCelebration.kind === 'win') {
+      pose.hipY = 0.9; pose.lean = 0.08; pose.twist = 0;
+      pose.headPitch = currentCelebration.side === 'bowling' ? -0.1 : 0.45;
+      pose.footL.set(-0.24, 0.05, 0.06); pose.footR.set(0.24, 0.05, 0.06);
+      if (currentCelebration.side === 'bowling') {
+        pose.handL.set(-0.38, 2.0, 0.25); pose.handR.set(0.38, 2.0, 0.25);
+        pose.hipY += Math.abs(Math.sin(now * 0.012)) * 0.08;
+      } else {
+        pose.handL.set(-0.17, 1.6, 0.08); pose.handR.set(0.17, 1.6, 0.08);
       }
       return;
     }
@@ -1723,6 +2146,19 @@ export function createScene3D(THREE, canvas, opts) {
 
   function fielderPose(player, state, now, elapsed, pose, seed) {
     var out = state.outcome;
+    if (currentCelebration.kind === 'win') {
+      idlePose(pose, now, seed, 0);
+      if (currentCelebration.side === 'bowling') {
+        pose.handL.set(-0.4, 2.0, 0.2); pose.handR.set(0.4, 2.0, 0.2);
+        pose.hipY += Math.abs(Math.sin(now * 0.012 + seed * 2)) * 0.1;
+      } else { // applaud the winners, heads a little down
+        var clap = Math.sin(now * 0.02 + seed * 3) * 0.07;
+        pose.handL.set(-0.08 - clap, 1.25, 0.38);
+        pose.handR.set(0.08 + clap, 1.25, 0.38);
+        pose.headPitch = 0.3;
+      }
+      return;
+    }
     if (state.phase === 'outcome' && out && !state.interactive) {
       var celebrateAt = out.dismissal === 'runout' ? (state.outcomeMs || 2400) * 0.74 : 500;
       if (isWicketOutcome(out) && elapsed > celebrateAt) { // celebrate
@@ -1799,6 +2235,7 @@ export function createScene3D(THREE, canvas, opts) {
     var elapsed = now - (state.phaseStart || now);
     var out = state.outcome;
     var ot = clamp(elapsed / (state.outcomeMs || 2400), 0, 1);
+    celebrationFor(state, elapsed);
 
     /* Bowler position: mark -> crease -> follow-through -> walk back. */
     if (phase === 'runup') {
@@ -1958,7 +2395,7 @@ export function createScene3D(THREE, canvas, opts) {
         strikerObj.targetPose.batRotX = 1.1;
         if (inT > 0.92) strikerStance(strikerObj.targetPose, now, 0);
       } else {
-        desiredPos.set(POS.striker.x + (state.creaseX || 0), 0, POS.striker.z);
+        desiredPos.set(strikerBaseX(state), 0, POS.striker.z);
         movePlayer(strikerObj, desiredPos, 0, dt, phase === 'idle' ? 6 : 22);
         if (phase === 'runup') {
           var rt2 = clamp(elapsed / (state.runupMs || 1150), 0, 1);
@@ -1977,10 +2414,14 @@ export function createScene3D(THREE, canvas, opts) {
             if (out && out.runs >= 4 && ot > 0.45) { // raise the bat to the crowd
               var cel = smooth((ot - 0.45) / 0.3);
               strikerObj.targetPose.handR.set(lerp(strikerObj.targetPose.handR.x, 0.42, cel),
-                lerp(strikerObj.targetPose.handR.y, 2.0, cel), 0.2);
+                lerp(strikerObj.targetPose.handR.y, 2.05, cel), 0.2);
+              strikerObj.targetPose.handL.set(lerp(strikerObj.targetPose.handL.x, -0.42, cel),
+                lerp(strikerObj.targetPose.handL.y, 1.95, cel), 0.18);
               strikerObj.targetPose.batPos.copy(strikerObj.targetPose.handR);
               strikerObj.targetPose.batRotX = lerp(strikerObj.targetPose.batRotX, -2.9, cel);
+              strikerObj.targetPose.batRotZ = lerp(strikerObj.targetPose.batRotZ, -0.15, cel);
               strikerObj.targetPose.headPitch = lerp(strikerObj.targetPose.headPitch, -0.15, cel);
+              strikerObj.targetPose.hipY += Math.abs(Math.sin(now * 0.012)) * 0.06 * cel;
             }
           } else {
             strikerStance(strikerObj.targetPose, now, 0.25);
@@ -1989,6 +2430,23 @@ export function createScene3D(THREE, canvas, opts) {
         } else {
           strikerStance(strikerObj.targetPose, now, 0);
         }
+        if (currentCelebration.kind === 'win') {
+          if (currentCelebration.side === 'batting') {
+            // Bat held high to the crowd, free arm up, little jumps.
+            strikerObj.targetPose.handR.set(0.42, 2.08, 0.2);
+            strikerObj.targetPose.handL.set(-0.44, 1.98, 0.16);
+            strikerObj.targetPose.batPos.copy(strikerObj.targetPose.handR);
+            strikerObj.targetPose.batRotX = -2.9;
+            strikerObj.targetPose.batRotZ = -0.15;
+            strikerObj.targetPose.hipY = 0.94 + Math.abs(Math.sin(now * 0.012)) * 0.09;
+            strikerObj.targetPose.lean = 0.05;
+            strikerObj.targetPose.headPitch = -0.18;
+          } else {
+            strikerObj.targetPose.headPitch = 0.55;
+            strikerObj.targetPose.lean = 0.34;
+          }
+        }
+        if (strikerHandedness === 'left') mirrorPoseX(strikerObj.targetPose);
       }
       setPose(strikerObj, dt, phase === 'delivery' || phase === 'outcome' ? 38 : 13);
       // Non-striker.
@@ -1997,10 +2455,16 @@ export function createScene3D(THREE, canvas, opts) {
       desiredPos2.z -= backing * 0.85;
       movePlayer(nonStrikerObj, desiredPos2, Math.PI, dt, 8);
       nonStrikerIdle(nonStrikerObj.targetPose, now, backing);
-      if (phase === 'outcome' && out && out.runs >= 4 && ot > 0.45) {
-        nonStrikerObj.targetPose.handL.set(-0.4, 1.95, 0.15); // fist pump
-        nonStrikerObj.targetPose.hipY += Math.abs(Math.sin(now * 0.012)) * 0.07;
+      if ((phase === 'outcome' && out && out.runs >= 4 && ot > 0.45) ||
+          (currentCelebration.kind === 'win' && currentCelebration.side === 'batting')) {
+        nonStrikerObj.targetPose.handL.set(-0.42, 2.0, 0.15);
+        nonStrikerObj.targetPose.handR.set(0.42, 2.05, 0.15); // bat up too
+        nonStrikerObj.targetPose.batPos.copy(nonStrikerObj.targetPose.handR);
+        nonStrikerObj.targetPose.batRotX = -2.9;
+        nonStrikerObj.targetPose.hipY += Math.abs(Math.sin(now * 0.012 + 1.3)) * 0.08;
+        nonStrikerObj.targetPose.headPitch = -0.12;
       }
+      if (nonStrikerHandedness === 'left') mirrorPoseX(nonStrikerObj.targetPose);
       setPose(nonStrikerObj, dt, 14);
     }
 
@@ -2271,56 +2735,66 @@ export function createScene3D(THREE, canvas, opts) {
       desiredCamTarget.set(0, 0.8, 0);
       if (phase === 'outcome') desiredCamTarget.lerp(ballPos, 0.55);
       fov = portrait ? 60 : 46;
-    } else { // broadcast: behind/above the bowler, tracking the ball
-      var baseZ = portrait ? 36 : 28.5;
-      var baseY = (portrait ? 10.5 : 8.2) + reserveLift * 5;
-      desiredCamPos.set(2.3, baseY, baseZ);
-      desiredCamTarget.set(0, 1.15 + reserveLift * 1.6, -5.5);
+    } else { // broadcast (default): batsman-prominent telephoto
+      // Landscape-first: low, tight, offset behind the bowler so the
+      // striker reads large centre-frame with the bowler as foreground
+      // and the pitch running away between them. Portrait pulls back
+      // and widens so the same framing stays playable one-handed.
+      var baseZ = portrait ? 29 : 23;
+      var baseY = (portrait ? 7.2 : 5.0) + reserveLift * 4;
+      var baseX = portrait ? 1.4 : 1.9;
+      fov = portrait ? 52 : 38;
+      desiredCamPos.set(baseX, baseY, baseZ);
+      desiredCamTarget.set(0.15, 1.05 + reserveLift * 1.2, -7.2);
       if (phase === 'runup') {
         var rt = clamp(elapsed / (state.runupMs || 1150), 0, 1);
-        desiredCamPos.z = lerp(baseZ, baseZ - 4.5, easeInOut(rt)); // push in
-        desiredCamPos.y = lerp(baseY, baseY - 1.1, easeInOut(rt));
-        desiredCamTarget.set(0, 1.1, lerp(-2, -8.6, easeInOut(rt)));
+        desiredCamPos.z = lerp(baseZ, baseZ - 3.4, easeInOut(rt)); // push in
+        desiredCamPos.y = lerp(baseY, baseY - 0.8, easeInOut(rt));
+        desiredCamTarget.set(0.15, 1.05, lerp(-5.2, -8.8, easeInOut(rt)));
+        fov -= easeInOut(rt) * 2;
       } else if (phase === 'delivery') {
         var t = clamp(elapsed / (state.deliveryMs || 1100), 0, 1);
-        desiredCamPos.set(1.7, baseY - 1.4, baseZ - 5.5);
-        desiredCamTarget.set(ballPos.x * 0.7, lerp(1.2, ballPos.y, 0.65), lerp(-3, -9.2, t));
-        fov = (portrait ? 58 : 45) - t * 4; // gentle zoom onto the batsman
+        desiredCamPos.set(1.55, baseY - 0.9, baseZ - 3.8);
+        desiredCamTarget.set(ballPos.x * 0.65, lerp(1.1, ballPos.y, 0.6), lerp(-6.2, -9.2, t));
+        fov = (portrait ? 50 : 36) - t * 2; // gentle zoom onto the batsman
       } else if (phase === 'outcome') {
         var ot = clamp(elapsed / (state.outcomeMs || 2400), 0, 1);
         var out = state.outcome || {};
         if (state.interactive) {
-          // Hold a broadcast follow on ball + fielder while deciding.
-          desiredCamPos.set(clamp(ballPos.x * 0.18, -9, 9), baseY - 0.8, baseZ - 4.5);
+          desiredCamPos.set(clamp(ballPos.x * 0.18, -9, 9), baseY - 0.6, baseZ - 3);
           desiredCamTarget.set(ballPos.x * 0.72, 0.9, clamp(ballPos.z, -13, 13));
-          fov = portrait ? 58 : 45;
+          fov = portrait ? 52 : 40;
         } else if (out.dismissal === 'runout' && ot > 0.45) {
-          // Swing to the end under threat as the throw comes in.
           var endZ = outcomePlan && outcomePlan.runoutEnd === 'bowler' ? 10.06 : -10.06;
           desiredCamPos.set(9.5, 4.8, endZ * 0.35);
           desiredCamTarget.set(0, 0.9, endZ);
-          fov = portrait ? 56 : 43;
+          fov = portrait ? 52 : 40;
         } else if (isWicketOutcome(out)) { // closer celebratory angle
-          desiredCamPos.set(7.5, 4.6, 6);
+          desiredCamPos.set(6.8, 4.2, 2.5);
           desiredCamTarget.set(0, 1.2, -8.5);
-          fov = portrait ? 56 : 44;
-        } else if (out.runs >= 4) { // pan/tilt with the ball to the rope
-          desiredCamPos.set(clamp(ballPos.x * 0.22, -13, 13), baseY - 0.6, baseZ - 6);
+          fov = portrait ? 52 : 40;
+        } else if (out.runs >= 4) { // pan with the ball, back for the bat-raise
+          desiredCamPos.set(clamp(ballPos.x * 0.22, -13, 13), baseY - 0.4, baseZ - 4.5);
           desiredCamTarget.copy(ballPos);
           desiredCamTarget.y = Math.max(0.7, ballPos.y);
-          fov = portrait ? 56 : 43;
+          if (ot > 0.55) {
+            var raiseBlend = smooth((ot - 0.55) / 0.2);
+            desiredCamTarget.lerp(tmpA.set(0.15, 1.2, -9), raiseBlend);
+            desiredCamPos.lerp(tmpB.set(baseX, baseY - 0.6, baseZ - 3), raiseBlend);
+          }
+          fov = portrait ? 52 : 40;
         } else {
-          desiredCamPos.set(2.0, baseY - 1.2, baseZ - 5);
+          desiredCamPos.set(1.8, baseY - 0.8, baseZ - 3.5);
           desiredCamTarget.set(ballPos.x * 0.55, 1.0, clamp(ballPos.z, -12, 12));
         }
         if (ot > 0.8 && !state.interactive) { // glide back for the next ball
           var back = smooth((ot - 0.8) / 0.2);
-          desiredCamPos.lerp(tmpA.set(2.3, baseY, baseZ), back);
-          desiredCamTarget.lerp(tmpB.set(0, 1.15, -5.5), back);
+          desiredCamPos.lerp(tmpA.set(baseX, baseY, baseZ), back);
+          desiredCamTarget.lerp(tmpB.set(0.15, 1.05, -7.2), back);
         }
-      } else { // idle between balls: slow broadcast drift
-        desiredCamPos.x = 2.3 + Math.sin(now * 0.00022) * 1.6;
-        desiredCamPos.y = baseY + Math.sin(now * 0.00017) * 0.5;
+      } else { // idle between balls: slow drift, striker still prominent
+        desiredCamPos.x = baseX + Math.sin(now * 0.00022) * 1.1;
+        desiredCamPos.y = baseY + Math.sin(now * 0.00017) * 0.35;
       }
     }
     if (replayCutPending) { // hard cut to the replay angle, like TV
@@ -2431,7 +2905,7 @@ export function createScene3D(THREE, canvas, opts) {
   }
   var blankTemplate = blankPose();
   function resetCastForReplay(state) {
-    strikerObj.root.position.set(POS.striker.x + (state.creaseX || 0), 0, POS.striker.z);
+    strikerObj.root.position.set(strikerBaseX(state), 0, POS.striker.z);
     strikerObj.root.rotation.set(0, 0, 0);
     nonStrikerObj.root.position.copy(POS.nonStriker);
     nonStrikerObj.root.rotation.set(0, Math.PI, 0);
@@ -2481,6 +2955,7 @@ export function createScene3D(THREE, canvas, opts) {
     prevNow = now;
     lastNow = now;
     applyTeams(state);
+    if (state.pitch !== undefined || state.pitchType !== undefined) setPitch(state);
     if (state.fieldPreset && state.fieldPreset !== currentFieldId) {
       applyFieldPreset(state.fieldPreset);
     }
@@ -2616,6 +3091,7 @@ export function createScene3D(THREE, canvas, opts) {
       lastPhase = es.phase;
     }
 
+    applyIdentities(es);
     updateCast(es, virtualNow, dt);
 
     /* Ball position by (virtual) phase. */
@@ -2653,8 +3129,11 @@ export function createScene3D(THREE, canvas, opts) {
     ball.position.copy(ballPos);
     var ballSpeed = ballPos.distanceTo(ballPrev) / Math.max(dt, 0.001);
     ballVel.subVectors(ballPos, ballPrev).divideScalar(Math.max(dt, 0.001));
-    ball.rotation.x -= ballSpeed * dt * 2.4;
-    ball.rotation.z += ballSpeed * dt * 0.7;
+    var ballInfo = variationOf(es.delivery);
+    var spinRate = ballInfo.slower ? 1.2 : ballInfo.spin ? 3.4 : 2.4;
+    ball.rotation.x -= ballSpeed * dt * spinRate;
+    ball.rotation.z += ballSpeed * dt * 0.7 *
+      (ballInfo.spin || ballInfo.seam || ballInfo.swing || 1);
     // Contact shadow blob: tight + dark near the turf, wide + faint high.
     ballShadow.position.set(ballPos.x, 0.035, ballPos.z);
     var shadowScale = clamp(1.15 - ballPos.y * 0.07, 0.35, 1.15);
@@ -2676,7 +3155,7 @@ export function createScene3D(THREE, canvas, opts) {
     } else {
       aimMarker.visible = false;
     }
-    guardMarker.position.set(POS.striker.x + (es.creaseX || 0), 0.045, POS.striker.z);
+    guardMarker.position.set(strikerBaseX(es), 0.045, POS.striker.z);
     guardMarker.material.color.set((es.creaseX || 0) < -0.3 ? 0xef476f : 0x7ec8e3);
     guardMarker.material.opacity = es.menuMode || isReplay ? 0 : 0.75;
 
@@ -2715,6 +3194,7 @@ export function createScene3D(THREE, canvas, opts) {
 
     /* Crowd wave + LED boards + floodlight glow (all cheap). */
     var excitement = clamp(es.excitement || 0, 0, 1);
+    excitement = Math.max(excitement, currentCelebration.excitement);
     if (isReplay) excitement = Math.max(excitement, 0.45);
     var posAttr = crowdPoints.geometry.attributes.position;
     var amp = 0.14 + excitement * 0.55;
@@ -2766,6 +3246,11 @@ export function createScene3D(THREE, canvas, opts) {
       return cameraMode;
     },
     getCameraMode: function () { return cameraMode; },
+    setPitch: setPitch,
+    getPitch: getPitch,
+    triggerCelebration: triggerCelebration,
+    getCelebration: getCelebration,
+    variationOf: variationOf,
     dispose: function () {
       if (renderer.dispose) renderer.dispose();
     },
@@ -2801,7 +3286,29 @@ export function createScene3D(THREE, canvas, opts) {
       getRunState: function () {
         return { mode: runState.mode, frac: runState.frac, total: runState.total, facing: runState.facing };
       },
-      isInteractive: function () { return interactiveActive; }
+      isInteractive: function () { return interactiveActive; },
+      variationOf: variationOf,
+      sampleDelivery: sampleDelivery,
+      deliveryBallAt: deliveryBallAt,
+      getPitch: getPitch, setPitch: setPitch,
+      pitchMat: pitchMat, groundMat: groundMat, apronMat: apronMat,
+      pitchCracks: pitchCracks, pitchSheen: pitchSheen,
+      getCelebration: getCelebration,
+      triggerCelebration: triggerCelebration,
+      getCameraState: function () {
+        return {
+          mode: cameraMode, fov: camFov,
+          pos: { x: camPos.x, y: camPos.y, z: camPos.z },
+          target: { x: camTarget.x, y: camTarget.y, z: camTarget.z },
+          portrait: viewW < viewH
+        };
+      },
+      getIdentity: function (role) {
+        var player = role === 'bowler' ? bowler
+          : role === 'nonStriker' ? nonStrikerObj : strikerObj;
+        return player.identity;
+      },
+      getStrikerHandedness: function () { return strikerHandedness; }
     }
   };
 }

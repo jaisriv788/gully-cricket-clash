@@ -441,10 +441,389 @@ const aiBalance = balanceSim((st, d) => GCC.aiShot(st, d), 'normal', 5000);
 console.log('  balance AI (normal): ' + aiBalance.rpb.toFixed(3) +
   ' runs/ball, ' + aiBalance.wkPerBall.toFixed(3) + ' wickets/ball');
 assert(aiBalance.rpb > 0.9 && aiBalance.rpb < 1.8, 'AI runs/ball sane: ' + aiBalance.rpb);
+assert(aiBalance.wkPerBall > 0.05 && aiBalance.wkPerBall < 0.2,
+  'AI wicket rate sane: ' + aiBalance.wkPerBall);
 // Casual Space-bar straight shot still scores.
 const casual = balanceSim(() => ({ direction: 'straight', timing: GCC.gauss(0, 110) }), 'normal', 5000);
 console.log('  balance casual space (sigma110): ' + casual.rpb.toFixed(3) +
   ' runs/ball, ' + casual.wkPerBall.toFixed(3) + ' wickets/ball');
 assert(casual.rpb > 0.75, 'casual straight shot still viable: ' + casual.rpb);
+assert(casual.wkPerBall > 0.05 && casual.wkPerBall < 0.25,
+  'casual wicket rate sane: ' + casual.wkPerBall);
+
+// ================= V5: variations =================
+assert.deepStrictEqual(GCC.VARIATIONS.map((v) => v.id),
+  ['stock', 'inswing', 'outswing', 'off-cutter', 'leg-cutter', 'slower',
+   'yorker', 'bouncer', 'off-spin', 'leg-spin', 'googly']);
+for (const v of GCC.VARIATIONS) {
+  assert(v.name && v.desc, v.id + ' named/described');
+  assert(v.kind === 'pace' || v.kind === 'spin', v.id + ' kind');
+  assert(Array.isArray(v.speed) && v.speed[0] < v.speed[1], v.id + ' speed range');
+  for (const k of ['swing', 'spin', 'bounce', 'difficulty']) {
+    assert.strictEqual(typeof v[k], 'number', v.id + '.' + k);
+  }
+}
+assert(GCC.variationById('inswing').swing > 0.5, 'inswing swings in');
+assert(GCC.variationById('outswing').swing < -0.5, 'outswing swings away');
+assert(GCC.variationById('off-spin').spin > 0.5, 'off-spin turns in');
+assert(GCC.variationById('leg-spin').spin < -0.5, 'leg-spin turns away');
+assert(GCC.variationById('googly').spin > 0, 'googly turns the other way');
+assert.strictEqual(Math.max(...GCC.VARIATIONS.map((v) => v.bounce)),
+  GCC.variationById('bouncer').bounce, 'bouncer bounces most');
+assert(GCC.variationById('yorker').bounce < 0.2, 'yorker stays low');
+assert.strictEqual(GCC.variationById('nope'), null);
+// Legacy mapping + power default/clamp.
+assert.strictEqual(GCC.normalizeDelivery({ type: 'fast' }).variation, 'stock');
+assert.strictEqual(GCC.normalizeDelivery({ type: 'fast' }).power, 0.7);
+const legacySlower = GCC.normalizeDelivery({ type: 'fast', slower: true });
+assert.strictEqual(legacySlower.variation, 'slower');
+assert(legacySlower.slower && legacySlower.type === 'fast');
+assert.strictEqual(GCC.normalizeDelivery({ type: 'spin' }).variation, 'off-spin');
+const slowerSpin = GCC.normalizeDelivery({ type: 'spin', slower: true });
+assert.strictEqual(slowerSpin.variation, 'off-spin');
+assert(slowerSpin.slower && slowerSpin.type === 'spin');
+assert.strictEqual(GCC.normalizeDelivery({ type: 'yorker' }).variation, 'yorker');
+assert.strictEqual(GCC.normalizeDelivery({ type: 'bouncer' }).variation, 'bouncer');
+const googly = GCC.normalizeDelivery({ variation: 'googly', power: 2 });
+assert.strictEqual(googly.type, 'spin');
+assert.strictEqual(googly.power, 1, 'delivery power clamped');
+assert.strictEqual(GCC.normalizeDelivery({ variation: 'inswing', power: 0.9 }).type, 'fast');
+// Profiles are distinct; power = quicker + harder.
+const vProf = (variation, power) => GCC.deliveryProfile(
+  { aimX: 0, aimY: 0.5, variation, power: power == null ? 0.7 : power, release: 0.72 });
+assert(vProf('slower').duration > vProf('stock').duration + 200, 'slower ball arrives later');
+assert(vProf('off-spin').duration > vProf('stock').duration + 300, 'spin is slower through the air');
+assert(vProf('yorker').duration < vProf('stock').duration, 'yorker is quicker');
+assert(vProf('inswing').difficulty > vProf('stock').difficulty, 'swing is harder to hit');
+assert(vProf('googly').difficulty > vProf('off-spin').difficulty, 'googly deceives');
+assert(vProf('stock', 1).duration < vProf('stock', 0.3).duration, 'more power = quicker');
+assert(vProf('stock', 1).difficulty > vProf('stock', 0.3).difficulty, 'more power = harder');
+assert.strictEqual(vProf('googly').variation, 'googly');
+// Speed gun follows variation + power, inside the variation range.
+function variationSpeed(variation, power, n) {
+  let sum = 0;
+  const range = GCC.variationById(variation).speed;
+  for (let i = 0; i < n; i++) {
+    const s = GCC.ballSpeedKmh({ variation, power, release: 0.72 });
+    assert(s >= range[0] && s <= range[1], variation + ' speed in range: ' + s);
+    sum += s;
+  }
+  return sum / n;
+}
+assert(variationSpeed('stock', 0.7, 800) > variationSpeed('slower', 0.7, 800) + 10,
+  'slower ball is much slower on the gun');
+assert(variationSpeed('yorker', 0.7, 800) > variationSpeed('bouncer', 0.7, 800),
+  'yorker quicker than bouncer');
+assert(variationSpeed('off-spin', 0.7, 800) < 95, 'spin is slow on the gun');
+assert(variationSpeed('stock', 0.95, 800) > variationSpeed('stock', 0.3, 800) + 2,
+  'more power = more pace');
+// More power sprays more at the same release quality.
+let devFullPower = 0, devSoft = 0;
+for (let i = 0; i < 600; i++) {
+  const base = { aimX: -0.3, aimY: 0.4, variation: 'stock' };
+  const a = GCC.applyReleaseDeviation({ ...base, power: 1 }, 0.5);
+  devFullPower += Math.abs(a.aimX - base.aimX) + Math.abs(a.aimY - base.aimY);
+  const b = GCC.applyReleaseDeviation({ ...base, power: 0 }, 0.5);
+  devSoft += Math.abs(b.aimX - base.aimX) + Math.abs(b.aimY - base.aimY);
+}
+assert(devFullPower > devSoft * 1.4, 'full power costs accuracy');
+// AI picks variations for pitch/situation, always with power.
+function aiVariationShare(pitchType, balls, overs, wanted, n) {
+  const st = GCC.createMatch({ mode: 'computer', teamCodes: ['IND', 'AUS'],
+    labels: ['a', 'b'], overs, wickets: 10, difficulty: 'normal',
+    battingFirst: 0, pitch: pitchType });
+  st.balls = balls;
+  let hits = 0;
+  for (let i = 0; i < n; i++) {
+    st.ballSeq = i;
+    const d = GCC.aiDelivery(st);
+    assert(GCC.variationById(d.variation), 'AI variation valid: ' + d.variation);
+    assert(d.power >= 0 && d.power <= 1, 'AI power in range');
+    assert(d.field && d.pitch && d.pitch.type === pitchType, 'AI stamps field+pitch');
+    if (wanted.includes(d.variation)) hits++;
+  }
+  return hits / n;
+}
+const spinKinds = ['off-spin', 'leg-spin', 'googly'];
+assert(aiVariationShare('dusty', 0, 20, spinKinds, 700) >
+       aiVariationShare('green', 0, 20, spinKinds, 700) + 0.15,
+  'dusty pitch gets much more spin than green');
+assert(aiVariationShare('green', 0, 20, ['inswing', 'outswing'], 700) >
+       aiVariationShare('flat', 0, 20, ['inswing', 'outswing'], 700) + 0.08,
+  'green pitch gets more swing than flat');
+assert(aiVariationShare('flat', 7, 2, ['yorker', 'slower', 'off-cutter'], 700) > 0.4,
+  'death overs get yorkers/slower balls/cutters');
+console.log('  v5 variations: PASS');
+
+// ================= V5: shot modes =================
+assert.deepStrictEqual(GCC.SHOT_MODES.map((m) => m.id), ['defence', 'stroke', 'loft']);
+for (const m of GCC.SHOT_MODES) assert(m.name && m.desc, m.id + ' documented');
+assert.strictEqual(GCC.normalizeShot({ direction: 'straight', timing: 0 }, {}).mode, 'stroke');
+assert.strictEqual(GCC.normalizeShot({ direction: 'straight', loft: true }, {}).mode, 'loft');
+assert.strictEqual(GCC.normalizeShot({ direction: 'defend' }, {}).mode, 'defence');
+assert.strictEqual(GCC.normalizeShot({ shotId: 'defend' }, {}).mode, 'defence');
+assert.strictEqual(GCC.normalizeShot({ direction: 'leave' }, {}).mode, 'defence');
+const modeWins = GCC.normalizeShot({ shotId: 'cover-drive', mode: 'stroke', loft: true }, {});
+assert.strictEqual(modeWins.mode, 'stroke');
+assert.strictEqual(modeWins.loft, false, 'explicit mode beats legacy loft flag');
+const loftMode = GCC.normalizeShot({ shotId: 'cover-drive', mode: 'loft' }, {});
+assert(loftMode.loft, 'loft mode sets legacy loft flag');
+assert.strictEqual(swipe(0, -140, 250).mode, 'stroke');
+assert.strictEqual(smash.mode, 'loft');
+assert.strictEqual(hold.mode, 'defence');
+assert.strictEqual(tap.mode, 'defence');
+// Ordering: defence safest + fewest runs, loft most boundaries + wickets.
+function modeSim(mode, n) {
+  let runs = 0, wk = 0, bound = 0;
+  for (let i = 0; i < n; i++) {
+    const o = GCC.computeOutcome({ aimX: -0.1, aimY: 0.25, type: 'fast', release: 0.7 },
+      { shotId: 'straight-drive', timing: GCC.gauss(0, 85), power: 0.7, mode }, {});
+    assert.strictEqual(o.mode, mode, 'outcome.mode set');
+    runs += o.runs; if (o.wicket) wk++; if (o.runs >= 4) bound++;
+  }
+  return { rpb: runs / n, wk: wk / n, bound: bound / n };
+}
+const defMode = modeSim('defence', 4000);
+const strokeMode = modeSim('stroke', 4000);
+const loftModeSim = modeSim('loft', 4000);
+console.log('  v5 modes def/stroke/loft rpb ' + defMode.rpb.toFixed(2) + '/' +
+  strokeMode.rpb.toFixed(2) + '/' + loftModeSim.rpb.toFixed(2) + ' wk ' +
+  defMode.wk.toFixed(3) + '/' + strokeMode.wk.toFixed(3) + '/' + loftModeSim.wk.toFixed(3));
+assert(defMode.rpb < 0.4 && defMode.rpb < strokeMode.rpb, 'defence scores fewest');
+assert(defMode.wk < strokeMode.wk, 'defence is safest');
+assert(defMode.bound === 0, 'defence never hits boundaries');
+assert(loftModeSim.bound > strokeMode.bound + 0.04, 'loft hits more boundaries');
+assert(loftModeSim.wk > strokeMode.wk + 0.04, 'loft gets out more');
+// AI shot always carries a consistent mode.
+for (let i = 0; i < 200; i++) {
+  const s = GCC.aiShot(aiState, GCC.aiDelivery(aiState));
+  assert(['defence', 'stroke', 'loft'].includes(s.mode), 'AI mode valid: ' + s.mode);
+  assert.strictEqual(!!s.loft, s.mode === 'loft', 'AI loft flag matches mode');
+}
+console.log('  v5 shot modes: PASS');
+
+// ================= V5: formats, pitch, toss =================
+assert.deepStrictEqual(GCC.FORMATS.map((f) => [f.id, f.overs, f.wickets]),
+  [['2', 2, 3], ['5', 5, 5], ['10', 10, 8], ['20', 20, 10]]);
+for (const f of GCC.FORMATS) assert(f.label, f.id + ' labelled');
+const formatMatch = GCC.createMatch({ mode: 'local', teamCodes: ['IND', 'AUS'],
+  labels: ['a', 'b'], format: '10', battingFirst: 0 });
+assert.strictEqual(formatMatch.oversLimit, 10);
+assert.strictEqual(formatMatch.wicketsLimit, 8);
+assert.strictEqual(formatMatch.phase, 'playing', 'default phase stays playing');
+assert.strictEqual(GCC.generatePitch(() => 0).type, 'flat');
+assert.strictEqual(GCC.generatePitch(() => 0.4).type, 'green');
+assert.strictEqual(GCC.generatePitch(() => 0.6).type, 'dusty');
+assert.strictEqual(GCC.generatePitch(() => 0.9).type, 'hard');
+for (const t of ['flat', 'green', 'dusty', 'hard']) {
+  const p = GCC.pitchByType(t);
+  assert(p.label && p.weather && p.desc && p.parPerOver > 0, t + ' pitch report complete');
+  for (const k of ['bounce', 'spin', 'swing']) assert.strictEqual(typeof p[k], 'number');
+}
+assert(GCC.pitchByType('green').swing > GCC.pitchByType('flat').swing);
+assert(GCC.pitchByType('dusty').spin > GCC.pitchByType('flat').spin);
+assert(GCC.pitchByType('hard').bounce > GCC.pitchByType('flat').bounce);
+assert(GCC.pitchByType('flat').parPerOver > GCC.pitchByType('green').parPerOver);
+// Pitch effects point the right way.
+function pitchSim(pitchType, variation, aimY, n) {
+  let runs = 0, wk = 0;
+  for (let i = 0; i < n; i++) {
+    const o = GCC.computeOutcome({ aimX: -0.2, aimY, variation, release: 0.75 },
+      { direction: 'straight', timing: GCC.gauss(0, 85), power: 0.6, mode: 'stroke' },
+      { pitch: GCC.pitchByType(pitchType) });
+    assert.strictEqual(o.pitchType, pitchType);
+    assert.strictEqual(o.variation, variation);
+    runs += o.runs; if (o.wicket) wk++;
+  }
+  return { rpb: runs / n, wk: wk / n };
+}
+assert(pitchSim('flat', 'inswing', 0.45, 4000).rpb >
+       pitchSim('green', 'inswing', 0.45, 4000).rpb + 0.15,
+  'swing bowls better on green than flat');
+assert(pitchSim('flat', 'off-spin', 0.45, 4000).rpb >
+       pitchSim('dusty', 'off-spin', 0.45, 4000).rpb + 0.2,
+  'spin bowls better on dusty than flat');
+assert(pitchSim('flat', 'bouncer', 0.9, 4000).rpb >
+       pitchSim('hard', 'bouncer', 0.9, 4000).rpb + 0.1,
+  'bouncers are nastier on a hard deck');
+// Ratings modestly matter.
+function ratingSim(bat, bowl, n) {
+  let runs = 0, wk = 0;
+  for (let i = 0; i < n; i++) {
+    const o = GCC.computeOutcome({ aimX: -0.1, aimY: 0.4, type: 'fast', release: 0.72 },
+      { direction: 'straight', timing: GCC.gauss(0, 90), power: 0.6 },
+      { batRating: bat, bowlRating: bowl });
+    runs += o.runs; if (o.wicket) wk++;
+  }
+  return { rpb: runs / n, wk: wk / n };
+}
+const strongBat = ratingSim(92, 45, 4000);
+const weakBat = ratingSim(58, 92, 4000);
+assert(strongBat.rpb > weakBat.rpb + 0.15, 'better batter vs weaker bowler scores more');
+assert(strongBat.wk < weakBat.wk, 'better batter vs weaker bowler gets out less');
+// Toss flow.
+const tossMatch = GCC.createMatch({ mode: 'local', teamCodes: ['IND', 'AUS'],
+  labels: ['a', 'b'], overs: 5, wickets: 5, battingFirst: 0,
+  toss: true, pitch: 'green' });
+assert.strictEqual(tossMatch.phase, 'toss');
+assert.strictEqual(tossMatch.pitch.type, 'green');
+assert.deepStrictEqual(tossMatch.toss,
+  { caller: 1, call: null, result: null, winner: null, choice: null });
+GCC.applyToss(tossMatch, 'heads', 'heads');
+assert.strictEqual(tossMatch.toss.winner, 1, 'caller wins a correct call');
+assert.strictEqual(GCC.aiTossChoice(tossMatch), 'bowl', 'bowl first on green');
+GCC.chooseToss(tossMatch, 'bat');
+assert.strictEqual(tossMatch.batting, 1);
+assert.strictEqual(tossMatch.phase, 'pitch');
+assert.strictEqual(tossMatch.card[0].team, 1);
+assert.strictEqual(tossMatch.bowlerIdx, GCC.bestBowlerIdx(tossMatch.players[0]));
+const toss2 = GCC.createMatch({ mode: 'local', teamCodes: ['IND', 'AUS'],
+  labels: ['a', 'b'], overs: 5, wickets: 5, battingFirst: 0, toss: true, pitch: 'flat' });
+GCC.applyToss(toss2, 'tails', 'heads');
+assert.strictEqual(toss2.toss.winner, 0, 'wrong call loses the toss');
+assert.strictEqual(GCC.aiTossChoice(toss2), 'bat', 'bat first on flat');
+GCC.chooseToss(toss2, 'bowl');
+assert.strictEqual(toss2.batting, 1, 'winner bowls, other side bats');
+assert.strictEqual(toss2.phase, 'pitch');
+console.log('  v5 formats/pitch/toss: PASS');
+
+// ================= V5: players + scorecard =================
+const squad = GCC.generatePlayers('IND');
+assert.strictEqual(squad.length, 11);
+assert.deepStrictEqual(GCC.generatePlayers('IND'), squad, 'players deterministic per team');
+assert.notDeepStrictEqual(GCC.generatePlayers('AUS'), squad, 'teams differ');
+assert.strictEqual(new Set(squad.map((p) => p.name)).size, 11, 'names unique');
+assert.strictEqual(squad.filter((p) => p.role === 'Wicketkeeper').length, 1);
+assert.strictEqual(squad.filter((p) => p.role === 'Bowler').length, 4);
+for (const p of squad) {
+  assert(/^[A-Z]\. [A-Z][a-z]+$/.test(p.name), 'generic fictional name: ' + p.name);
+  assert(['Batter', 'All-rounder', 'Wicketkeeper', 'Bowler'].includes(p.role));
+  assert(p.bat >= 55 && p.bat <= 92, 'bat rating in range: ' + p.bat);
+  assert(p.bowl >= 40 && p.bowl <= 92, 'bowl rating in range: ' + p.bowl);
+  assert(p.hand === 'R' || p.hand === 'L');
+  assert(['Fast', 'Medium', 'Off-spin', 'Leg-spin'].includes(p.style));
+}
+const cardMatch = GCC.createMatch({ mode: 'local', teamCodes: ['IND', 'AUS'],
+  labels: ['a', 'b'], overs: 5, wickets: 5, battingFirst: 0, pitch: 'flat' });
+assert.strictEqual(cardMatch.players.length, 2);
+assert.strictEqual(cardMatch.strikerIdx, 0);
+assert.strictEqual(cardMatch.nonStrikerIdx, 1);
+assert.strictEqual(cardMatch.nextBatterIdx, 2);
+const firstBowler = cardMatch.bowlerIdx;
+assert.strictEqual(firstBowler, GCC.bestBowlerIdx(cardMatch.players[1]),
+  'best bowler opens');
+assert.strictEqual(cardMatch.card.length, 2);
+assert.strictEqual(cardMatch.card[0].team, 0);
+assert.strictEqual(cardMatch.card[1].team, 1);
+const legal = (over) => baseOutcome(Object.assign({ sector: null }, over));
+// Single: striker scores, strike rotates.
+GCC.applyOutcome(cardMatch, legal({ runs: 1 }));
+assert.deepStrictEqual(cardMatch.card[0].batting[0],
+  { runs: 1, balls: 1, fours: 0, sixes: 0, out: false, how: null });
+assert.strictEqual(cardMatch.strikerIdx, 1, 'single swaps strike');
+assert.strictEqual(cardMatch.nonStrikerIdx, 0);
+assert.strictEqual(cardMatch.card[0].bowling[firstBowler].balls, 1);
+assert.strictEqual(cardMatch.card[0].bowling[firstBowler].runs, 1);
+// Four: boundary counted, strike stays.
+GCC.applyOutcome(cardMatch, legal({ runs: 4, banner: 'FOUR!' }));
+assert.strictEqual(cardMatch.card[0].batting[1].fours, 1);
+assert.strictEqual(cardMatch.card[0].batting[1].runs, 4);
+assert.strictEqual(cardMatch.strikerIdx, 1, 'four keeps strike');
+// Wicket: out/how/FOW, new batter in, bowler credited.
+GCC.applyOutcome(cardMatch, legal({ runs: 0, wicket: true, dismissal: 'bowled' }));
+assert.strictEqual(cardMatch.card[0].batting[1].out, true);
+assert.strictEqual(cardMatch.card[0].batting[1].how, 'bowled');
+assert.deepStrictEqual(cardMatch.card[0].fow,
+  [{ score: 5, wkt: 1, player: 1, over: '0.3' }]);
+assert.strictEqual(cardMatch.strikerIdx, 2, 'next batter walks in');
+assert.strictEqual(cardMatch.nextBatterIdx, 3);
+assert.strictEqual(cardMatch.card[0].bowling[firstBowler].wickets, 1);
+// Wide: extra, no ball faced, bowler concedes, strike unchanged.
+const bowlerBallsBeforeWide = cardMatch.card[0].bowling[firstBowler].balls;
+GCC.applyOutcome(cardMatch, legal({ runs: 1, extra: 'wide', legal: false }));
+assert.strictEqual(cardMatch.card[0].extras.wides, 1);
+assert.strictEqual(cardMatch.card[0].extras.total, 1);
+assert.strictEqual(cardMatch.card[0].batting[2].balls, 0, 'wide is not faced');
+assert.strictEqual(cardMatch.card[0].bowling[firstBowler].balls, bowlerBallsBeforeWide);
+assert.strictEqual(cardMatch.strikerIdx, 2, 'wide keeps strike');
+// No-ball: penalty is an extra, bat runs belong to the striker.
+GCC.applyOutcome(cardMatch, legal({ runs: 3, extra: 'noball', legal: false }));
+assert.strictEqual(cardMatch.card[0].extras.noballs, 1);
+assert.strictEqual(cardMatch.card[0].extras.total, 2);
+assert.strictEqual(cardMatch.card[0].batting[2].runs, 2, 'no-ball penalty not off the bat');
+assert.strictEqual(cardMatch.card[0].batting[2].balls, 1, 'no-ball is faced');
+assert.strictEqual(cardMatch.strikerIdx, 2, 'two completed runs keep strike');
+// Run out: bowler not credited, FOW recorded, crossing swaps ends.
+const bowlerWktsBefore = cardMatch.card[0].bowling[firstBowler].wickets;
+GCC.applyOutcome(cardMatch, legal({ runs: 1, wicket: true, dismissal: 'runout' }));
+assert.strictEqual(cardMatch.card[0].bowling[firstBowler].wickets, bowlerWktsBefore,
+  'run out is not the bowler\'s wicket');
+assert.strictEqual(cardMatch.card[0].fow.length, 2);
+assert.strictEqual(cardMatch.card[0].fow[1].player, 2);
+assert.strictEqual(cardMatch.card[0].batting[2].how, 'runout');
+assert.strictEqual(cardMatch.nonStrikerIdx, 3, 'new batter crossed to the far end');
+assert.strictEqual(cardMatch.strikerIdx, 0);
+// Over end: ends swap, bowler rotates and never bowls consecutive overs.
+const rotateMatch = GCC.createMatch({ mode: 'local', teamCodes: ['IND', 'AUS'],
+  labels: ['a', 'b'], overs: 5, wickets: 5, battingFirst: 0, pitch: 'flat' });
+const over1Bowler = rotateMatch.bowlerIdx;
+for (let i = 0; i < 6; i++) GCC.applyOutcome(rotateMatch, legal({ runs: 0 }));
+assert.strictEqual(rotateMatch.strikerIdx, 1, 'ends swap after the over');
+assert.notStrictEqual(rotateMatch.bowlerIdx, over1Bowler, 'bowler rotates');
+assert.strictEqual(rotateMatch.lastBowlerIdx, over1Bowler);
+const over2Bowler = rotateMatch.bowlerIdx;
+for (let i = 0; i < 6; i++) GCC.applyOutcome(rotateMatch, legal({ runs: 0 }));
+assert.notStrictEqual(rotateMatch.bowlerIdx, over2Bowler, 'no consecutive overs');
+assert.strictEqual(rotateMatch.strikerIdx, 0, 'ends swap back');
+assert.strictEqual(rotateMatch.card[0].bowling[over1Bowler].balls, 6);
+assert.strictEqual(rotateMatch.card[0].bowling[over2Bowler].balls, 6);
+// Second innings resets people, keeps the first card.
+cardMatch.phase = 'break';
+GCC.startSecondInnings(cardMatch);
+assert.strictEqual(cardMatch.batting, 1);
+assert.strictEqual(cardMatch.strikerIdx, 0);
+assert.strictEqual(cardMatch.nonStrikerIdx, 1);
+assert.strictEqual(cardMatch.nextBatterIdx, 2);
+assert.strictEqual(cardMatch.bowlerIdx, GCC.bestBowlerIdx(cardMatch.players[0]),
+  'new bowling side\'s best bowler opens the chase');
+assert.strictEqual(cardMatch.card[1].team, 1);
+assert.strictEqual(cardMatch.card[0].fow.length, 2, 'first-innings card preserved');
+// Commentary names variation, speed and shot.
+const commOutcome = GCC.computeOutcome(
+  { aimX: -0.42, aimY: 0.25, variation: 'outswing', power: 0.8 },
+  { foot: 'front', dir: 'NW', timing: 0, mode: 'stroke' }, {});
+const commLine = GCC.commentaryFor(commOutcome, cardMatch);
+assert(commLine.includes('Outswing'), 'commentary names variation: ' + commLine);
+assert(commLine.includes(commOutcome.speedKmh + ' km/h'), 'commentary has speed');
+assert(commLine.includes(commOutcome.shotName), 'commentary has shot name');
+assert(GCC.commentaryFor({ runs: 6 }, null).includes('six'));
+console.log('  v5 players/scorecard/commentary: PASS');
+
+// ================= V5: ensureV5 migration =================
+const legacyState = {
+  mode: 'local', phase: 'playing', teamCodes: ['ENG', 'PAK'], labels: ['a', 'b'],
+  oversLimit: 2, wicketsLimit: 3, difficulty: 'normal', innings: 1, batting: 0,
+  runs: 12, wickets: 1, balls: 8, ballSeq: 9, version: 10, overBalls: ['1', '4']
+};
+GCC.ensureV5(legacyState);
+assert(legacyState.pitch && legacyState.pitch.type, 'migration adds pitch');
+assert.strictEqual(legacyState.players.length, 2);
+assert.strictEqual(legacyState.players[0].length, 11);
+assert.strictEqual(legacyState.card.length, 2);
+assert.strictEqual(legacyState.card[0].team, 0);
+assert.deepStrictEqual(legacyState.card[0].extras, { wides: 0, noballs: 0, total: 0 });
+assert.strictEqual(legacyState.strikerIdx, 0);
+assert.strictEqual(legacyState.bowlerIdx, GCC.bestBowlerIdx(legacyState.players[1]));
+assert(legacyState.toss && legacyState.toss.caller === 1);
+const pitchRef = legacyState.pitch;
+const playersRef = legacyState.players;
+GCC.ensureV5(legacyState);
+assert.strictEqual(legacyState.pitch, pitchRef, 'ensureV5 is idempotent');
+assert.strictEqual(legacyState.players, playersRef, 'ensureV5 keeps players');
+// A migrated legacy state can keep playing and scoring on the card.
+GCC.applyOutcome(legacyState, legal({ runs: 2 }));
+assert.strictEqual(legacyState.runs, 14);
+assert.strictEqual(legacyState.card[0].batting[0].runs, 2);
+console.log('  v5 ensureV5 migration: PASS');
 
 console.log('state.test.js PASS');

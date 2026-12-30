@@ -56,27 +56,381 @@
     }
   };
 
+  /* ================= V5: variations, shot modes, formats =================
+     All names/wording are original and generic. A delivery now carries
+     variation + power (0..1, default 0.7) on top of the legacy
+     type/slower fields, which normalizeDelivery maps across. */
+  function variation(id, name, kind, speed, swing, spin, bounce, difficulty, desc) {
+    return { id: id, name: name, kind: kind, speed: speed, swing: swing,
+      spin: spin, bounce: bounce, difficulty: difficulty, desc: desc };
+  }
+  GCC.VARIATIONS = [
+    variation('stock', 'Stock ball', 'pace', [132, 148], 0.25, 0, 0.5, 0.17,
+      'Your regular pace delivery, hitting a hard length.'),
+    variation('inswing', 'Inswing', 'pace', [130, 146], 0.85, 0, 0.45, 0.2,
+      'Curves in towards the pads and stumps.'),
+    variation('outswing', 'Outswing', 'pace', [131, 147], -0.85, 0, 0.45, 0.195,
+      'Curves away, tempting the drive and the edge.'),
+    variation('off-cutter', 'Off-cutter', 'pace', [118, 132], 0.3, 0.4, 0.45, 0.19,
+      'Grips and cuts back in off the seam.'),
+    variation('leg-cutter', 'Leg-cutter', 'pace', [118, 133], -0.3, -0.4, 0.45, 0.19,
+      'Grips and slides away off the seam.'),
+    variation('slower', 'Slower ball', 'pace', [112, 128], 0.15, 0.2, 0.4, 0.21,
+      'Same action, much less pace — swings come too early.'),
+    variation('yorker', 'Yorker', 'pace', [133, 149], 0.2, 0, 0.1, 0.24,
+      'Full and fast at the toes, hard to get under.'),
+    variation('bouncer', 'Bouncer', 'pace', [128, 142], 0.1, 0, 1, 0.22,
+      'Short and climbing at head height.'),
+    variation('off-spin', 'Off-spin', 'spin', [78, 90], 0, 0.85, 0.45, 0.12,
+      'Turns in towards the right-hander.'),
+    variation('leg-spin', 'Leg-spin', 'spin', [76, 89], 0, -0.95, 0.55, 0.15,
+      'Big turn away, with extra bounce.'),
+    variation('googly', 'Googly', 'spin', [77, 90], 0, 0.7, 0.5, 0.19,
+      'Looks like leg-spin, turns the other way.')
+  ];
+  GCC.variationById = function (id) {
+    for (var i = 0; i < GCC.VARIATIONS.length; i++) {
+      if (GCC.VARIATIONS[i].id === id) return GCC.VARIATIONS[i];
+    }
+    return null;
+  };
+  // Base flight time (ms) per variation at power 0.7 / release 0.72.
+  // Stock/yorker/bouncer/off-spin keep the v4 timings exactly.
+  var VARIATION_DURATION = {
+    stock: 1000, inswing: 1010, outswing: 1010, 'off-cutter': 1120,
+    'leg-cutter': 1120, slower: 1300, yorker: 950, bouncer: 1100,
+    'off-spin': 1420, 'leg-spin': 1380, googly: 1400
+  };
+
+  GCC.SHOT_MODES = [
+    { id: 'defence', name: 'Defence', risk: 0.15, reward: 0.2,
+      desc: 'Dead bat, soft hands. Very safe, few runs.' },
+    { id: 'stroke', name: 'Stroke', risk: 0.5, reward: 0.6,
+      desc: 'Normal ground strokes along the turf.' },
+    { id: 'loft', name: 'Loft', risk: 0.85, reward: 1,
+      desc: 'Hit over the top: more boundaries, more catches.' }
+  ];
+  GCC.shotModeById = function (id) {
+    for (var i = 0; i < GCC.SHOT_MODES.length; i++) {
+      if (GCC.SHOT_MODES[i].id === id) return GCC.SHOT_MODES[i];
+    }
+    return null;
+  };
+
+  GCC.FORMATS = [
+    { id: '2', label: '2 overs', overs: 2, wickets: 3 },
+    { id: '5', label: '5 overs', overs: 5, wickets: 5 },
+    { id: '10', label: '10 overs', overs: 10, wickets: 8 },
+    { id: '20', label: '20 overs', overs: 20, wickets: 10 }
+  ];
+  GCC.formatById = function (id) {
+    for (var i = 0; i < GCC.FORMATS.length; i++) {
+      if (GCC.FORMATS[i].id === String(id)) return GCC.FORMATS[i];
+    }
+    return null;
+  };
+
+  /* ---------------- V5: pitch report ---------------- */
+  var PITCH_TYPES = {
+    flat: { type: 'flat', label: 'Flat batting deck', weather: 'Clear and warm',
+      parPerOver: 10.5, bounce: 0.45, spin: 0.25, swing: 0.2,
+      desc: 'True bounce and nothing for the bowlers — runs should flow.' },
+    green: { type: 'green', label: 'Green seamer', weather: 'Overcast with a breeze',
+      parPerOver: 7.5, bounce: 0.65, spin: 0.2, swing: 0.9,
+      desc: 'Grass and cloud: the ball will swing and seam early.' },
+    dusty: { type: 'dusty', label: 'Dry, dusty turner', weather: 'Hot and dry',
+      parPerOver: 8, bounce: 0.35, spin: 0.95, swing: 0.15,
+      desc: 'Dry and cracked — spin will grip and turn sharply.' },
+    hard: { type: 'hard', label: 'Hard, bouncy deck', weather: 'Bright sunshine',
+      parPerOver: 9.5, bounce: 0.9, spin: 0.3, swing: 0.35,
+      desc: 'Pace and carry: short balls climb, drives race away.' }
+  };
+  GCC.PITCH_TYPES = PITCH_TYPES;
+  GCC.pitchByType = function (type) {
+    var p = PITCH_TYPES[type] || PITCH_TYPES.flat;
+    var out = {};
+    for (var k in p) out[k] = p[k];
+    return out;
+  };
+  GCC.generatePitch = function (rng, type) {
+    if (type && PITCH_TYPES[type]) return GCC.pitchByType(type);
+    var r = (typeof rng === 'function' ? rng : Math.random)();
+    var picked = r < 0.34 ? 'flat' : r < 0.56 ? 'green' : r < 0.78 ? 'dusty' : 'hard';
+    return GCC.pitchByType(picked);
+  };
+
+  /* ---------------- V5: generic fictional players ----------------
+     Deterministic per team code: invented initial + surname combos,
+     no real players. Roles run in batting order. */
+  var INVENTED_SURNAMES = ['Varnock', 'Trellis', 'Marnow', 'Quillan', 'Haverly',
+    'Zorwick', 'Pentlow', 'Ravenshaw', 'Kestrel', 'Dunmore', 'Aldervane',
+    'Bramble', 'Corvath', 'Elmsford', 'Fenwick', 'Galloway', 'Hartmere',
+    'Iverness', 'Jorvik', 'Kesterton', 'Larkspur', 'Millhaven', 'Norbrook',
+    'Ostervale', 'Pemberton', 'Quarryman', 'Rookfield', 'Stonebridge',
+    'Thornbury', 'Umberton', 'Valemont', 'Westbrook', 'Yarrowfield', 'Zelminster'];
+  function seededRng(seedText) {
+    var h = 2166136261;
+    var s = String(seedText || 'GCC');
+    for (var i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
+    var a = h >>> 0;
+    return function () {
+      a = (a + 0x6D2B79F5) >>> 0;
+      var t = a;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  GCC.generatePlayers = function (teamCode) {
+    var rng = seededRng('players:' + (teamCode || 'IND'));
+    var roles = ['Batter', 'Batter', 'Batter', 'Batter', 'All-rounder',
+      'Wicketkeeper', 'All-rounder', 'Bowler', 'Bowler', 'Bowler', 'Bowler'];
+    var used = {}, players = [];
+    function rating(lo, hi) { return Math.round(lo + rng() * (hi - lo)); }
+    for (var i = 0; i < 11; i++) {
+      var surname, guard = 0;
+      do {
+        surname = INVENTED_SURNAMES[Math.floor(rng() * INVENTED_SURNAMES.length)];
+      } while (used[surname] && ++guard < 40);
+      used[surname] = true;
+      var initial = String.fromCharCode(65 + Math.floor(rng() * 26));
+      var role = roles[i], bat, bowl, style;
+      if (role === 'Batter') {
+        bat = rating(78, 92); bowl = rating(40, 58);
+        style = rng() < 0.5 ? 'Medium' : (rng() < 0.5 ? 'Off-spin' : 'Leg-spin');
+      } else if (role === 'Wicketkeeper') {
+        bat = rating(72, 86); bowl = rating(40, 50); style = 'Medium';
+      } else if (role === 'All-rounder') {
+        bat = rating(68, 84); bowl = rating(66, 84);
+        style = ['Fast', 'Medium', 'Off-spin', 'Leg-spin'][Math.floor(rng() * 4)];
+      } else {
+        bat = rating(55, 72); bowl = rating(76, 92);
+        // A balanced attack: two pace, one spin, one mixed.
+        style = i === 7 ? 'Fast' : i === 8 ? (rng() < 0.5 ? 'Fast' : 'Medium')
+          : i === 9 ? (rng() < 0.5 ? 'Off-spin' : 'Leg-spin')
+          : ['Fast', 'Medium', 'Off-spin', 'Leg-spin'][Math.floor(rng() * 4)];
+      }
+      players.push({
+        name: initial + '. ' + surname, role: role, bat: bat, bowl: bowl,
+        hand: rng() < 0.28 ? 'L' : 'R', style: style
+      });
+    }
+    return players;
+  };
+  GCC.bestBowlerIdx = function (players) {
+    var best = 0;
+    for (var i = 1; i < (players || []).length; i++) {
+      if (players[i].bowl > players[best].bowl) best = i;
+    }
+    return best;
+  };
+
+  /* ---------------- V5: scorecard + migration ---------------- */
+  function emptyInningsCard(team) {
+    return { team: team, batting: {}, bowling: {}, fow: [],
+      extras: { wides: 0, noballs: 0, total: 0 } };
+  }
+  GCC.emptyInningsCard = emptyInningsCard;
+  function battingEntry(card, idx) {
+    if (!card.batting[idx]) {
+      card.batting[idx] = { runs: 0, balls: 0, fours: 0, sixes: 0, out: false, how: null };
+    }
+    return card.batting[idx];
+  }
+  function bowlingEntry(card, idx) {
+    if (!card.bowling[idx]) card.bowling[idx] = { balls: 0, runs: 0, wickets: 0 };
+    return card.bowling[idx];
+  }
+  function resetInningsPeople(state) {
+    state.strikerIdx = 0;
+    state.nonStrikerIdx = 1;
+    state.nextBatterIdx = 2;
+    state.lastBowlerIdx = null;
+    var bowlingTeam = state.players ? state.players[GCC.bowlingIndex(state)] : null;
+    state.bowlerIdx = bowlingTeam ? GCC.bestBowlerIdx(bowlingTeam) : 10;
+  }
+  /* Fill every V5 field a pre-V5 saved/online state may lack.
+     Safe to call repeatedly; never overwrites live values. */
+  GCC.ensureV5 = function (state) {
+    if (!state || typeof state !== 'object') return state;
+    if (!Array.isArray(state.teamCodes) || state.teamCodes.length < 2) {
+      state.teamCodes = ['IND', 'AUS'];
+    }
+    if (typeof state.batting !== 'number') state.batting = 0;
+    if (typeof state.innings !== 'number') state.innings = 1;
+    if (!state.pitch || !state.pitch.type) {
+      state.pitch = (typeof state.pitch === 'string')
+        ? GCC.pitchByType(state.pitch) : GCC.generatePitch();
+    }
+    if (!Array.isArray(state.players) || state.players.length < 2 ||
+        !Array.isArray(state.players[0]) || !Array.isArray(state.players[1])) {
+      var existing = Array.isArray(state.players) ? state.players : [];
+      state.players = [
+        Array.isArray(existing[0]) && existing[0].length ? existing[0]
+          : GCC.generatePlayers(state.teamCodes[0]),
+        Array.isArray(existing[1]) && existing[1].length ? existing[1]
+          : GCC.generatePlayers(state.teamCodes[1])
+      ];
+    }
+    if (!Array.isArray(state.card) || state.card.length < 2) {
+      var firstTeam = state.innings === 2 ? GCC.bowlingIndex(state) : state.batting;
+      state.card = [emptyInningsCard(firstTeam), emptyInningsCard(1 - firstTeam)];
+    }
+    for (var c = 0; c < 2; c++) {
+      var card = state.card[c];
+      if (!card || typeof card !== 'object') card = state.card[c] = emptyInningsCard(c);
+      if (typeof card.team !== 'number') card.team = c;
+      if (!card.batting) card.batting = {};
+      if (!card.bowling) card.bowling = {};
+      if (!Array.isArray(card.fow)) card.fow = [];
+      if (!card.extras || typeof card.extras !== 'object') {
+        card.extras = { wides: 0, noballs: 0, total: 0 };
+      }
+      if (typeof card.extras.wides !== 'number') card.extras.wides = 0;
+      if (typeof card.extras.noballs !== 'number') card.extras.noballs = 0;
+      if (typeof card.extras.total !== 'number') {
+        card.extras.total = card.extras.wides + card.extras.noballs;
+      }
+    }
+    if (!state.toss || typeof state.toss !== 'object') {
+      state.toss = { caller: 1, call: null, result: null, winner: null, choice: null };
+    }
+    if (typeof state.toss.caller !== 'number') state.toss.caller = 1;
+    if (!('call' in state.toss)) state.toss.call = null;
+    if (!('result' in state.toss)) state.toss.result = null;
+    if (!('winner' in state.toss)) state.toss.winner = null;
+    if (!('choice' in state.toss)) state.toss.choice = null;
+    if (typeof state.strikerIdx !== 'number') state.strikerIdx = 0;
+    if (typeof state.nonStrikerIdx !== 'number') {
+      state.nonStrikerIdx = state.strikerIdx === 1 ? 0 : 1;
+    }
+    if (typeof state.nextBatterIdx !== 'number') {
+      state.nextBatterIdx = Math.max(state.strikerIdx, state.nonStrikerIdx) + 1;
+    }
+    if (typeof state.bowlerIdx !== 'number') {
+      state.bowlerIdx = GCC.bestBowlerIdx(state.players[GCC.bowlingIndex(state)]);
+    }
+    if (!('lastBowlerIdx' in state)) state.lastBowlerIdx = null;
+    if (!Array.isArray(state.wagon) || state.wagon.length < 2) state.wagon = [[], []];
+    if (!Array.isArray(state.pitchMap)) state.pitchMap = [];
+    if (!Array.isArray(state.fieldByTeam)) state.fieldByTeam = ['balanced', 'balanced'];
+    if (!state.fieldPreset) state.fieldPreset = state.fieldByTeam[GCC.bowlingIndex(state)] || 'balanced';
+    if (!Array.isArray(state.overBalls)) state.overBalls = [];
+    if (typeof state.ballSeq !== 'number') state.ballSeq = 0;
+    if (typeof state.version !== 'number') state.version = 1;
+    if (typeof state.runs !== 'number') state.runs = 0;
+    if (typeof state.wickets !== 'number') state.wickets = 0;
+    if (typeof state.balls !== 'number') state.balls = 0;
+    if (!state.shotMode) state.shotMode = 'stroke';
+    if (!state.variation) state.variation = 'stock';
+    if (typeof state.deliveryPower !== 'number') state.deliveryPower = 0.7;
+    return state;
+  };
+
+  /* ---------------- V5: toss ---------------- */
+  GCC.applyToss = function (state, call, coin) {
+    GCC.ensureV5(state);
+    var normalisedCall = String(call || 'heads').toLowerCase() === 'tails' ? 'tails' : 'heads';
+    var result = coin == null
+      ? (Math.random() < 0.5 ? 'heads' : 'tails')
+      : (String(coin).toLowerCase() === 'tails' ? 'tails' : 'heads');
+    state.toss.call = normalisedCall;
+    state.toss.result = result;
+    state.toss.winner = result === normalisedCall
+      ? state.toss.caller : 1 - state.toss.caller;
+    state.toss.choice = null;
+    state.version = (state.version || 1) + 1;
+    return state.toss;
+  };
+  GCC.chooseToss = function (state, choice) {
+    GCC.ensureV5(state);
+    var picked = choice === 'bowl' ? 'bowl' : 'bat';
+    var winner = typeof state.toss.winner === 'number' ? state.toss.winner : 0;
+    state.toss.winner = winner;
+    state.toss.choice = picked;
+    state.batting = picked === 'bat' ? winner : 1 - winner;
+    state.card = [emptyInningsCard(state.batting),
+      emptyInningsCard(GCC.bowlingIndex(state))];
+    resetInningsPeople(state);
+    state.phase = 'pitch';
+    state.version = (state.version || 1) + 1;
+    return state;
+  };
+  GCC.aiTossChoice = function (state) {
+    GCC.ensureV5(state);
+    var pitch = state.pitch || {};
+    if (pitch.type === 'green') return 'bowl'; // use the swing first
+    if (pitch.type === 'flat' || pitch.type === 'hard') return 'bat';
+    if (pitch.type === 'dusty') return 'bat'; // bat before it crumbles
+    return (pitch.parPerOver || 8) >= 9 ? 'bat' : 'bowl';
+  };
+
+  /* Original generic commentary line, naming the shot/variation and
+     the speed-gun reading when the outcome carries them. */
+  GCC.commentaryFor = function (outcome, state) {
+    outcome = outcome || {};
+    var line = outcome.commentary || '';
+    if (!line) {
+      if (outcome.wicket) line = 'That is out! The fielding side celebrates.';
+      else if (outcome.extra === 'wide') line = 'Too wide — an extra run.';
+      else if (outcome.extra === 'noball') line = 'No-ball called, free hit to come.';
+      else if (outcome.runs >= 6) line = 'Over the rope for six!';
+      else if (outcome.runs === 4) line = 'Races away to the boundary for four!';
+      else if (outcome.runs > 0) line = 'Worked away for ' + outcome.runs +
+        (outcome.runs === 1 ? ' run.' : ' runs.');
+      else line = 'No run off that one.';
+    }
+    var bits = [];
+    var variation = outcome.variation ? GCC.variationById(outcome.variation) : null;
+    if (variation) bits.push(variation.name);
+    if (typeof outcome.speedKmh === 'number') bits.push(outcome.speedKmh + ' km/h');
+    if (outcome.shotName && outcome.shotName !== 'No shot') bits.push(outcome.shotName);
+    if (state && state.pitch && outcome.wicket && state.pitch.type === 'dusty' &&
+        variation && variation.kind === 'spin') {
+      line += ' The dusty surface did its work.';
+    }
+    return bits.length ? bits.join(', ') + ' — ' + line : line;
+  };
+
   /* ---------------- Match state ----------------
      settings: { mode:'computer'|'local'|'online', teamCodes:[a,b],
                  labels:[labelA,labelB], overs, wickets, difficulty,
                  battingFirst:0|1, role:'host'|'guest'|null,
-                 roomCode, peerId, myIndex:0|1|null } */
+                 roomCode, peerId, myIndex:0|1|null,
+                 toss?:bool, tossCaller?:0|1, pitch?:object|string,
+                 players?:[teamA,teamB], format?:formatId } */
   GCC.createMatch = function (settings) {
-    return {
+    settings = settings || {};
+    var format = settings.format ? GCC.formatById(settings.format) : null;
+    var teamCodes = (settings.teamCodes || ['IND', 'AUS']).slice();
+    var batting = typeof settings.battingFirst === 'number' ? settings.battingFirst : 0;
+    var pitch = settings.pitch && typeof settings.pitch === 'object'
+      ? settings.pitch
+      : typeof settings.pitch === 'string' ? GCC.pitchByType(settings.pitch)
+      : GCC.generatePitch(settings.rng);
+    var players = Array.isArray(settings.players) && settings.players.length >= 2
+      ? settings.players
+      : [GCC.generatePlayers(teamCodes[0]), GCC.generatePlayers(teamCodes[1])];
+    var state = {
       v: 1,
       mode: settings.mode,
-      phase: 'playing',               // playing | break | result
-      teamCodes: settings.teamCodes.slice(),
-      labels: settings.labels.slice(),
-      oversLimit: settings.overs,
-      wicketsLimit: settings.wickets,
+      // toss | pitch | playing | break | result. Default stays
+      // 'playing' for back-compat; the game passes toss:true.
+      phase: settings.toss ? 'toss' : 'playing',
+      teamCodes: teamCodes,
+      labels: (settings.labels || teamCodes).slice(),
+      format: format ? format.id : (settings.format || null),
+      oversLimit: typeof settings.overs === 'number' ? settings.overs
+        : format ? format.overs : 2,
+      wicketsLimit: typeof settings.wickets === 'number' ? settings.wickets
+        : format ? format.wickets : 3,
       difficulty: settings.difficulty || 'normal',
       role: settings.role || null,    // online only
       roomCode: settings.roomCode || null,
       peerId: settings.peerId || null,
       myIndex: (settings.myIndex === undefined ? null : settings.myIndex),
       innings: 1,
-      batting: settings.battingFirst, // index into teamCodes
+      batting: batting,               // index into teamCodes
       runs: 0, wickets: 0, balls: 0,  // current innings
       firstInnings: null,             // {team, runs, wickets, balls}
       target: null,
@@ -91,8 +445,21 @@
       fieldPreset: settings.fieldPreset || 'balanced', // current bowling side's field
       creaseX: 0,                     // striker's crease position (synced online)
       result: null,                   // {winner:0|1|null, text}
-      muted: !!settings.muted
+      muted: !!settings.muted,
+      // ---- V5 ----
+      pitch: pitch,
+      toss: {
+        caller: typeof settings.tossCaller === 'number' ? settings.tossCaller : 1,
+        call: null, result: null, winner: null, choice: null
+      },
+      players: players,
+      card: [emptyInningsCard(batting), emptyInningsCard(1 - batting)],
+      strikerIdx: 0, nonStrikerIdx: 1, nextBatterIdx: 2,
+      bowlerIdx: 10, lastBowlerIdx: null,
+      shotMode: 'stroke', variation: 'stock', deliveryPower: 0.7
     };
+    resetInningsPeople(state);
+    return state;
   };
 
   GCC.bowlingIndex = function (state) { return state.batting === 0 ? 1 : 0; };
@@ -104,17 +471,18 @@
   /* ---------------- Delivery profile ----------------
      delivery: { line:-2..2, length:'yorker'|'full'|'good'|'short',
                  type:'fast'|'yorker'|'bouncer'|'spin',
-                 slower?:bool, release?:0..1 (release-meter quality) } */
+                 variation?:variationId, power?:0..1 (default 0.7),
+                 slower?:bool, release?:0..1 (release-meter quality) }
+     Power trades pace/difficulty against accuracy (the accuracy cost
+     lands in applyReleaseDeviation's spray). */
   GCC.deliveryProfile = function (d) {
     d = GCC.normalizeDelivery ? GCC.normalizeDelivery(d) : d;
-    var duration, difficulty;
-    // V4: ~7% quicker through the air than v3 — reaction time is tighter.
-    switch (d.type) {
-      case 'spin':    duration = 1420; difficulty = 0.12; break;
-      case 'bouncer': duration = 1100; difficulty = 0.22; break;
-      case 'yorker':  duration = 950; difficulty = 0.24; break;
-      default:        duration = 1000; difficulty = 0.17; break; // fast
-    }
+    var variation = GCC.variationById(d.variation) || GCC.VARIATIONS[0];
+    var duration = VARIATION_DURATION[variation.id] || 1000;
+    var difficulty = variation.difficulty;
+    var power = (typeof d.power === 'number') ? GCC.clamp(d.power, 0, 1) : 0.7;
+    duration -= Math.round((power - 0.7) * (variation.kind === 'spin' ? 70 : 150));
+    difficulty += (power - 0.7) * (variation.kind === 'spin' ? 0.08 : 0.14);
     if (d.length === 'yorker') { duration -= 40; difficulty += 0.05; }
     if (d.length === 'short')  { duration += 60; difficulty += 0.03; }
     if (d.length === 'full')   { difficulty -= 0.03; }
@@ -130,32 +498,34 @@
     } else {
       difficulty += Math.abs(d.line) * 0.035;
     }
-    // Slower ball: arrives later than the batsman expects.
-    if (d.slower) { duration += 300; difficulty += 0.045; }
+    // Legacy slower flag on a non-slower variation (e.g. slower spin):
+    // arrives later than the batsman expects. The slower variation
+    // already bakes this into its base duration/difficulty.
+    if (d.slower && variation.id !== 'slower') { duration += 300; difficulty += 0.045; }
     // Release-meter quality: a perfect release is quicker and harder to
     // hit; a poor release is a loose ball the batsman can punish.
     var release = (typeof d.release === 'number') ? GCC.clamp(d.release, 0, 1) : 0.72;
     duration -= Math.round((release - 0.7) * 110);
     difficulty += (release - 0.72) * 0.24;
-    return { duration: duration, difficulty: difficulty, release: release };
+    return { duration: duration, difficulty: difficulty, release: release,
+      variation: variation.id, power: power, kind: variation.kind,
+      swing: variation.swing, spin: variation.spin, bounce: variation.bounce };
   };
 
-  /* Believable speed-gun reading (km/h) for a delivery. Base pace by
-     type, a good release adds a few km/h, a poor one takes some off,
-     and the slower ball drops ~18 km/h (less for spin, which is
-     already slow). Clamped to the type's range so the gun never
-     shows anything silly. */
+  /* Believable speed-gun reading (km/h) for a delivery. The variation's
+     speed range is the base; power and release quality move the reading
+     within it (more power = quicker). A legacy slower flag on spin
+     drops ~9 km/h. Clamped to the variation's range. */
   GCC.ballSpeedKmh = function (delivery) {
     var d = GCC.normalizeDelivery(delivery || {});
-    var range = d.type === 'spin' ? [78, 92]
-      : d.type === 'bouncer' ? [128, 142]
-      : d.type === 'yorker' ? [133, 149]
-      : [132, 148]; // fast
+    var variation = GCC.variationById(d.variation) || GCC.VARIATIONS[0];
+    var range = variation.speed;
     var release = (typeof d.release === 'number') ? GCC.clamp(d.release, 0, 1) : 0.72;
-    var mid = (range[0] + range[1]) / 2, half = (range[1] - range[0]) / 2;
-    var speed = mid + GCC.rand(-half, half) * 0.82 +
-      (release - 0.72) * (d.type === 'spin' ? 4 : 10);
-    var drop = d.slower ? (d.type === 'spin' ? 9 : 18) : 0;
+    var power = (typeof d.power === 'number') ? GCC.clamp(d.power, 0, 1) : 0.7;
+    var frac = 0.5 + (power - 0.7) * 0.9 + (release - 0.72) * 0.35 +
+      GCC.rand(-0.32, 0.32);
+    var speed = range[0] + GCC.clamp(frac, 0, 1) * (range[1] - range[0]);
+    var drop = (d.slower && variation.id !== 'slower' && variation.kind === 'spin') ? 9 : 0;
     speed = GCC.clamp(speed - drop, range[0] - drop, range[1] - drop);
     return Math.round(speed);
   };
@@ -178,14 +548,17 @@
     var d = GCC.normalizeDelivery(delivery || {});
     var shot = typeof shotInput === 'string'
       ? GCC.normalizeShot({ direction: shotInput, loft: loft }, d)
-      : GCC.normalizeShot(Object.assign({}, shotInput, { loft: loft != null ? loft : shotInput && shotInput.loft }), d);
+      : GCC.normalizeShot(Object.assign({}, shotInput,
+          // An explicit shot mode wins over the legacy loft argument.
+          (shotInput && shotInput.mode) ? {}
+            : { loft: loft != null ? loft : shotInput && shotInput.loft }), d);
     if (!shot) return { name: 'No shot', score: 0 };
     var creaseX = GCC.clamp(
       typeof opts.creaseX === 'number' ? opts.creaseX : (shot.creaseX || 0),
       GCC.CREASE_MIN, GCC.CREASE_MAX);
-    if (shot.id === 'leave') return { name: 'Leave', score: 0, shotId: 'leave', sector: 180 };
+    if (shot.id === 'leave') return { name: 'Leave', score: 0, shotId: 'leave', sector: 180, mode: shot.mode };
     var score = 0;
-    if (shot.id === 'defend') {
+    if (shot.id === 'defend' || shot.mode === 'defence') {
       score = 0.05;
       if (d.length === 'yorker') score += 0.1;
       if (d.type === 'spin') score += 0.04;
@@ -236,7 +609,8 @@
     var field = GCC.fieldEffect(opts.field || d.field || 'balanced', shot.sector, !!shot.loft);
     return {
       name: shot.name, score: GCC.clamp(score, -0.42, 0.3),
-      shotId: shot.id, sector: shot.sector, field: field, creaseX: creaseX
+      shotId: shot.id, sector: shot.sector, field: field, creaseX: creaseX,
+      mode: shot.mode
     };
   };
 
@@ -285,6 +659,51 @@
     var suit = nshot
       ? GCC.shotSuitability(delivery, nshot, nshot.loft, { field: opts.field || delivery.field, creaseX: creaseX })
       : null;
+    /* V5 context: pitch + player ratings. Sources, in order: explicit
+       opts, the match state in opts.state, fields the AI stamps on the
+       delivery/shot. All optional — absent means neutral. */
+    var pitch = opts.pitch || delivery.pitch ||
+      (opts.state && opts.state.pitch) || null;
+    if (typeof pitch === 'string') pitch = GCC.pitchByType(pitch);
+    var variation = GCC.variationById(delivery.variation) || GCC.VARIATIONS[0];
+    var batRating = typeof opts.batRating === 'number' ? opts.batRating
+      : nshot && typeof nshot.batRating === 'number' ? nshot.batRating
+      : opts.striker && typeof opts.striker.bat === 'number' ? opts.striker.bat
+      : null;
+    var bowlRating = typeof opts.bowlRating === 'number' ? opts.bowlRating
+      : typeof delivery.bowlRating === 'number' ? delivery.bowlRating
+      : opts.bowler && typeof opts.bowler.bowl === 'number' ? opts.bowler.bowl
+      : null;
+    if (opts.state && opts.state.players) {
+      var st = opts.state;
+      if (batRating == null && st.players[st.batting] &&
+          st.players[st.batting][st.strikerIdx]) {
+        batRating = st.players[st.batting][st.strikerIdx].bat;
+      }
+      if (bowlRating == null && st.players[GCC.bowlingIndex(st)] &&
+          st.players[GCC.bowlingIndex(st)][st.bowlerIdx]) {
+        bowlRating = st.players[GCC.bowlingIndex(st)][st.bowlerIdx].bowl;
+      }
+    }
+    // Pitch effect on shot quality (positive helps the batter).
+    var pitchAdj = 0;
+    if (pitch) {
+      if (pitch.type === 'flat') pitchAdj += 0.035;
+      else if (pitch.type === 'green') {
+        pitchAdj -= variation.kind === 'pace'
+          ? 0.02 + 0.04 * Math.abs(variation.swing) : 0.01;
+      } else if (pitch.type === 'dusty') {
+        pitchAdj -= variation.kind === 'spin'
+          ? 0.025 + 0.04 * Math.abs(variation.spin) : -0.01;
+      } else if (pitch.type === 'hard') {
+        pitchAdj += (delivery.length === 'short' || variation.id === 'bouncer')
+          ? -0.04 : delivery.length === 'full' ? 0.015 : 0.01;
+      }
+    }
+    var ratingAdj = 0;
+    if (batRating != null) ratingAdj += (batRating - 72) * 0.0012;
+    if (bowlRating != null) ratingAdj -= (bowlRating - 72) * 0.0012;
+    ratingAdj = GCC.clamp(ratingAdj, -0.04, 0.04);
     var out = {
       runs: 0, wicket: false, dismissal: null, extra: null, legal: true,
       quality: 0, banner: null, commentary: '',
@@ -298,7 +717,13 @@
       timingLabel: nshot && nshot.id !== 'leave' ? GCC.timingLabel(nshot.timing || 0) : null,
       suitability: suit ? suit.score : 0,
       loft: !!(nshot && nshot.loft),
+      mode: nshot ? nshot.mode : null,
+      shotMode: nshot ? nshot.mode : null,
       power: nshot ? nshot.power : 0,
+      variation: delivery.variation,
+      variationName: variation.name,
+      deliveryPower: delivery.power,
+      pitchType: pitch ? pitch.type : null,
       speedKmh: GCC.ballSpeedKmh(delivery),
       deliveryAim: { aimX: delivery.aimX, aimY: delivery.aimY, type: delivery.type }
     };
@@ -317,6 +742,7 @@
         // Straight ball, no shot: usually fatal.
         var pOut = delivery.type === 'spin' ? 0.55 : 0.8;
         if (delivery.length === 'yorker') pOut = 0.9;
+        pOut = GCC.clamp(pOut - pitchAdj - ratingAdj, 0.05, 0.97);
         if (rng() < pOut) {
           out.wicket = true;
           out.dismissal = delivery.type === 'spin' ? 'lbw' : 'bowled';
@@ -340,7 +766,8 @@
     var matchup = out.suitability * 0.64;
 
     var fieldBonus = suit && suit.field ? suit.field.bonus : 0;
-    var quality = timingScore + matchup - profile.difficulty + fieldBonus * 0.55 + GCC.rand(-0.045, 0.045);
+    var quality = timingScore + matchup - profile.difficulty + fieldBonus * 0.55 +
+      pitchAdj + ratingAdj + GCC.rand(-0.045, 0.045);
     quality = GCC.clamp(quality, -0.2, 1.15);
     out.quality = quality;
 
@@ -351,11 +778,13 @@
       return finish(out, delivery, opts);
     }
 
-    if (shot.id === 'defend') {
-      if (quality < 0.18 && GCC.hittingStumps(delivery.aimX, delivery.aimY) && rng() < 0.55) {
+    if (shot.id === 'defend' || shot.mode === 'defence') {
+      // Defence mode: dead bat. Very safe, almost never scores big —
+      // only a truly poor contact at the stumps gets you out.
+      if (quality < 0.12 && GCC.hittingStumps(delivery.aimX, delivery.aimY) && rng() < 0.4) {
         out.wicket = true; out.dismissal = delivery.type === 'spin' ? 'lbw' : 'bowled';
         out.banner = 'WICKET!'; out.commentary = GCC.pick(COMMENTARY[out.dismissal]);
-      } else if (quality > 0.72 && rng() < 0.5) {
+      } else if (quality > 0.78 && rng() < 0.4) {
         out.runs = 1; out.commentary = 'Soft hands, they steal a single.';
       } else {
         out.runs = 0; out.commentary = GCC.pick(COMMENTARY.dot);
@@ -621,7 +1050,10 @@
 
   /* Apply an outcome to the state. Returns event flags for the UI. */
   GCC.applyOutcome = function (state, outcome) {
+    GCC.ensureV5(state);
     var events = { inningsEnded: false, matchEnded: false, overEnded: false };
+    var strikerBefore = state.strikerIdx;
+    var bowlerBefore = state.bowlerIdx;
     state.ballSeq += 1;
     state.version += 1;
     state.runs += outcome.runs;
@@ -638,6 +1070,10 @@
       power: (typeof outcome.power === 'number') ? outcome.power : null,
       quality: (typeof outcome.quality === 'number') ? outcome.quality : null,
       loft: !!outcome.loft,
+      mode: outcome.mode || outcome.shotMode || null,
+      variation: outcome.variation || null,
+      deliveryPower: (typeof outcome.deliveryPower === 'number') ? outcome.deliveryPower : null,
+      strikerIdx: strikerBefore, bowlerIdx: bowlerBefore,
       deliveryAim: outcome.deliveryAim || null,
       interactiveResolved: !!outcome.interactiveResolved,
       runAttempt: !!outcome.runAttempt,
@@ -654,7 +1090,8 @@
       wagonList.push({
         innings: state.innings, sector: outcome.sector, runs: outcome.runs,
         shotId: outcome.shotId || null, wicket: !!outcome.wicket,
-        extra: outcome.extra || null
+        extra: outcome.extra || null, mode: outcome.mode || null,
+        strikerIdx: strikerBefore
       });
       if (wagonList.length > 200) wagonList.splice(0, wagonList.length - 200);
     }
@@ -665,6 +1102,7 @@
         innings: state.innings,
         aimX: outcome.deliveryAim.aimX, aimY: outcome.deliveryAim.aimY,
         type: outcome.deliveryAim.type || 'fast',
+        variation: outcome.variation || null,
         runs: outcome.runs, wicket: !!outcome.wicket
       });
       if (state.pitchMap.length > 200) {
@@ -689,6 +1127,71 @@
     var allOut = state.wickets >= state.wicketsLimit;
     var oversDone = state.balls >= state.oversLimit * 6;
     var targetReached = state.innings === 2 && state.target != null && state.runs >= state.target;
+    var inningsOver = allOut || oversDone || targetReached;
+
+    /* ---- V5 scorecard ---- */
+    var card = state.card[state.innings - 1] || state.card[0];
+    card.team = state.batting;
+    var batEntry = battingEntry(card, strikerBefore);
+    var bowlEntry = bowlingEntry(card, bowlerBefore);
+    // Runs off the bat: a wide's runs are all extras; a no-ball's
+    // penalty run is an extra, the rest belong to the striker.
+    var batRuns = outcome.extra === 'wide' ? 0
+      : outcome.extra === 'noball' ? Math.max(0, outcome.runs - 1)
+      : outcome.runs;
+    var completedRuns = outcome.extra ? Math.max(0, outcome.runs - 1) : outcome.runs;
+    if (outcome.extra !== 'wide') batEntry.balls += 1; // no-ball still faced
+    batEntry.runs += batRuns;
+    if (batRuns === 4) batEntry.fours += 1;
+    if (batRuns === 6) batEntry.sixes += 1;
+    if (outcome.legal) bowlEntry.balls += 1;
+    bowlEntry.runs += outcome.runs;
+    if (outcome.extra === 'wide') { card.extras.wides += 1; card.extras.total += outcome.runs; }
+    if (outcome.extra === 'noball') { card.extras.noballs += 1; card.extras.total += 1; }
+    if (outcome.wicket) {
+      batEntry.out = true;
+      batEntry.how = outcome.dismissal || 'out';
+      if (outcome.dismissal !== 'runout') bowlEntry.wickets += 1;
+      card.fow.push({
+        score: state.runs, wkt: state.wickets,
+        player: strikerBefore, over: GCC.oversText(state.balls)
+      });
+      if (!allOut && state.nextBatterIdx <= 10) {
+        state.strikerIdx = state.nextBatterIdx;
+        state.nextBatterIdx += 1;
+        events.newBatterIdx = state.strikerIdx;
+        battingEntry(card, state.strikerIdx); // appears on the card
+      }
+    }
+    // Strike rotation: odd completed runs, then change of ends.
+    if (completedRuns % 2 === 1) {
+      var swap = state.strikerIdx;
+      state.strikerIdx = state.nonStrikerIdx;
+      state.nonStrikerIdx = swap;
+    }
+    if (outcome.legal && state.balls > 0 && state.balls % 6 === 0) {
+      var endSwap = state.strikerIdx;
+      state.strikerIdx = state.nonStrikerIdx;
+      state.nonStrikerIdx = endSwap;
+      if (!inningsOver) {
+        // Rotate the bowler: never the same bowler in consecutive
+        // overs; prefer strong bowlers who have bowled less.
+        state.lastBowlerIdx = bowlerBefore;
+        var attack = state.players[GCC.bowlingIndex(state)] || [];
+        var bestIdx = bowlerBefore, bestScore = -Infinity;
+        for (var bi = 0; bi < attack.length; bi++) {
+          if (bi === bowlerBefore) continue;
+          var bowled = card.bowling[bi] ? card.bowling[bi].balls : 0;
+          var score = (attack[bi].bowl || 0) - Math.floor(bowled / 6) * 7;
+          if (score > bestScore) { bestScore = score; bestIdx = bi; }
+        }
+        state.bowlerIdx = bestIdx;
+        events.newBowlerIdx = bestIdx;
+      }
+    }
+    events.strikerIdx = state.strikerIdx;
+    events.nonStrikerIdx = state.nonStrikerIdx;
+    events.bowlerIdx = state.bowlerIdx;
 
     if (allOut || oversDone || targetReached) {
       if (state.innings === 1) {
@@ -731,6 +1234,7 @@
   }
 
   GCC.startSecondInnings = function (state) {
+    GCC.ensureV5(state);
     state.innings = 2;
     state.batting = GCC.bowlingIndex(state);
     state.runs = 0; state.wickets = 0; state.balls = 0;
@@ -741,6 +1245,9 @@
     if (!Array.isArray(state.wagon) || state.wagon.length < 2) state.wagon = [[], []];
     if (!Array.isArray(state.pitchMap)) state.pitchMap = [];
     if (state.fieldByTeam) state.fieldPreset = state.fieldByTeam[GCC.bowlingIndex(state)];
+    // V5: fresh openers, best bowler of the new bowling side.
+    state.card[1].team = state.batting;
+    resetInningsPeople(state);
     state.version += 1;
     return state;
   };
@@ -777,13 +1284,38 @@
   };
   GCC.normalizeDelivery = function (d) {
     d = d || {};
+    /* V5 variation mapping: an explicit valid variation wins; legacy
+       type/slower map across (fast->stock, spin->off-spin, pace slower
+       ->slower variation; slower spin keeps off-spin + slower flag).
+       type is then derived back from the variation so every legacy
+       consumer keeps working. */
+    var variationId = (d.variation && GCC.variationById(d.variation))
+      ? d.variation : null;
+    if (!variationId) {
+      if (d.slower && d.type !== 'spin') variationId = 'slower';
+      else if (d.type === 'yorker') variationId = 'yorker';
+      else if (d.type === 'bouncer') variationId = 'bouncer';
+      else if (d.type === 'spin') variationId = 'off-spin';
+      else variationId = 'stock';
+    } else if (d.slower && GCC.variationById(variationId).kind === 'pace' &&
+               variationId !== 'slower') {
+      variationId = 'slower';
+    }
+    var variation = GCC.variationById(variationId);
+    var type = variationId === 'yorker' ? 'yorker'
+      : variationId === 'bouncer' ? 'bouncer'
+      : variation.kind === 'spin' ? 'spin' : 'fast';
     var out = {
-      line: d.line, length: d.length, type: d.type || 'fast',
-      slower: !!d.slower, release: d.release,
+      line: d.line, length: d.length, type: type,
+      variation: variationId,
+      power: (typeof d.power === 'number') ? GCC.clamp(d.power, 0, 1) : 0.7,
+      slower: variationId === 'slower' || !!d.slower, release: d.release,
       aimX: (typeof d.aimX === 'number') ? d.aimX : null,
       aimY: (typeof d.aimY === 'number') ? d.aimY : null,
       intendedAimX: d.intendedAimX, intendedAimY: d.intendedAimY,
-      field: d.field || null
+      field: d.field || null,
+      pitch: d.pitch || null,
+      bowlRating: (typeof d.bowlRating === 'number') ? d.bowlRating : null
     };
     if (out.aimX == null || out.aimY == null) {
       var aim = GCC.aimFromLineLength(out.line || 0, out.length || 'good');
@@ -796,21 +1328,27 @@
     out.length = GCC.lengthFromAimY(out.aimY);
     return out;
   };
-  GCC.deliveryFromAim = function (aimX, aimY, type, slower) {
+  GCC.deliveryFromAim = function (aimX, aimY, type, slower, opts) {
+    opts = opts || {};
     return GCC.normalizeDelivery({
       aimX: GCC.clamp(aimX, GCC.AIM_X_MIN, GCC.AIM_X_MAX),
       aimY: GCC.clamp(aimY, 0, 1),
-      type: type || 'fast', slower: !!slower
+      type: type || 'fast', slower: !!slower,
+      variation: opts.variation, power: opts.power,
+      release: opts.release, field: opts.field || null,
+      pitch: opts.pitch || null, bowlRating: opts.bowlRating
     });
   };
   /* Release-meter accuracy = deviation from the bowler's aim marker.
-     A perfect release hits the marker; a poor one sprays the ball. */
+     A perfect release hits the marker; a poor one sprays the ball.
+     V5: bowling with more power sprays more at the same release. */
   GCC.applyReleaseDeviation = function (delivery, release) {
     var d = GCC.normalizeDelivery(delivery);
     var q = GCC.clamp(typeof release === 'number' ? release : 0.72, 0, 1);
     d.intendedAimX = d.aimX; d.intendedAimY = d.aimY;
     d.release = q;
-    var sigmaX = (1 - q) * 0.34, sigmaY = (1 - q) * 0.3;
+    var powerSpray = 1 + (d.power - 0.7) * 0.9;
+    var sigmaX = (1 - q) * 0.34 * powerSpray, sigmaY = (1 - q) * 0.3 * powerSpray;
     if (q >= 0.95) { sigmaX *= 0.25; sigmaY *= 0.25; }
     d.aimX = GCC.clamp(d.aimX + GCC.gauss(0, sigmaX), GCC.AIM_X_MIN - 0.3, GCC.AIM_X_MAX + 0.3);
     d.aimY = GCC.clamp(d.aimY + GCC.gauss(0, sigmaY), -0.06, 1.1);
@@ -1024,13 +1562,13 @@
     var dist = Math.hypot(dx, dy);
     if (dist < 18) {
       if (durationMs < 250) {
-        return { dir: 'leave', power: 0, loft: false, defend: false, leave: true, tap: true, foot: foot };
+        return { dir: 'leave', power: 0, loft: false, defend: false, leave: true, tap: true, foot: foot, mode: 'defence' };
       }
-      return { dir: 'defend', power: 0.1, loft: false, defend: true, leave: false, tap: false, foot: foot };
+      return { dir: 'defend', power: 0.1, loft: false, defend: true, leave: false, tap: false, foot: foot, mode: 'defence' };
     }
     // Short, mostly-downward swipe: get the bat down on it.
     if (dy > 28 && dy > Math.abs(dx) * 1.25 && dist < 90) {
-      return { dir: 'defend', power: 0.15, loft: false, defend: true, leave: false, tap: false, foot: foot };
+      return { dir: 'defend', power: 0.15, loft: false, defend: true, leave: false, tap: false, foot: foot, mode: 'defence' };
     }
     // Compass angle: 0 = up (N), clockwise through NE/E/SE/S/SW/W/NW.
     var angle = Math.atan2(dx, -dy) * 180 / Math.PI;
@@ -1043,7 +1581,8 @@
       0, 1);
     return {
       dir: dir, power: power, loft: power >= 0.78,
-      defend: false, leave: false, tap: false, foot: foot
+      defend: false, leave: false, tap: false, foot: foot,
+      mode: power >= 0.78 ? 'loft' : 'stroke'
     };
   };
   GCC.legacyDirection = function (shot) {
@@ -1054,6 +1593,30 @@
     if (shot.sector >= 24) return 'leg';
     return 'straight';
   };
+  /* V5 shot mode from any input: explicit mode wins, then legacy
+     defend/leave, then the legacy loft flag, else stroke. */
+  function shotModeOf(shot) {
+    if (shot.mode && GCC.shotModeById(shot.mode)) return shot.mode;
+    if (shot.shotMode && GCC.shotModeById(shot.shotMode)) return shot.shotMode;
+    if (shot.defend || shot.dir === 'defend' || shot.direction === 'defend' ||
+        shot.shotId === 'defend' || shot.leave || shot.dir === 'leave' ||
+        shot.direction === 'leave' || shot.shotId === 'leave') return 'defence';
+    if (shot.loft) return 'loft';
+    return 'stroke';
+  }
+  GCC.shotModeOf = shotModeOf;
+  function finishShot(out, shot) {
+    out.timing = shot.timing || 0;
+    out.mode = shotModeOf(shot);
+    out.shotMode = out.mode;
+    // Mode and the legacy loft flag always agree after normalising.
+    out.loft = out.mode === 'loft';
+    out.power = (typeof shot.power === 'number') ? GCC.clamp(shot.power, 0, 1) : 0.55;
+    out.creaseX = shot.creaseX || 0;
+    out.batRating = (typeof shot.batRating === 'number') ? shot.batRating : null;
+    out.direction = GCC.legacyDirection(out);
+    return out;
+  }
   /* Normalise any shot input (legacy {direction} or v3 combo) to a combo. */
   GCC.normalizeShot = function (shot, delivery) {
     if (!shot) return null;
@@ -1061,17 +1624,13 @@
       var base = GCC.shotById(shot.shotId);
       var out = {};
       for (var k in base) out[k] = base[k];
-      out.timing = shot.timing || 0;
-      out.loft = !!shot.loft;
-      out.power = (typeof shot.power === 'number') ? GCC.clamp(shot.power, 0, 1) : 0.55;
-      out.creaseX = shot.creaseX || 0;
-      out.direction = GCC.legacyDirection(out);
-      return out;
+      return finishShot(out, shot);
     }
     var shortBall = delivery && (delivery.length === 'short' || delivery.type === 'bouncer');
+    var wantsLoft = shotModeOf(shot) === 'loft';
     var dirMap = {
       off: shortBall ? 'W' : 'NW', straight: 'N',
-      leg: shortBall ? (shot.loft ? 'NE' : 'E') : (delivery && delivery.type === 'spin' ? 'SE' : 'E'),
+      leg: shortBall ? (wantsLoft ? 'NE' : 'E') : (delivery && delivery.type === 'spin' ? 'SE' : 'E'),
       defend: 'defend', leave: 'leave'
     };
     var dir = shot.dir ||
@@ -1080,12 +1639,7 @@
     var resolved = GCC.resolveShot(shot.foot || 'auto', dir, delivery);
     var out2 = {};
     for (var k2 in resolved) out2[k2] = resolved[k2];
-    out2.timing = shot.timing || 0;
-    out2.loft = !!shot.loft;
-    out2.power = (typeof shot.power === 'number') ? GCC.clamp(shot.power, 0, 1) : 0.55;
-    out2.creaseX = shot.creaseX || 0;
-    out2.direction = GCC.legacyDirection(out2);
-    return out2;
+    return finishShot(out2, shot);
   };
 
 
@@ -1107,31 +1661,64 @@
   };
 
   GCC.aiDelivery = function (state) {
+    GCC.ensureV5(state);
     var diff = state.difficulty;
     var field = GCC.aiField(state);
     var death = GCC.ballsLeft(state) <= 6;
+    var pitchType = state.pitch ? state.pitch.type : 'flat';
     // Intent sequences: bouncer then full, wide yorker at the death,
     // spin into the trap field, etc. ballSeq gives a simple rhythm.
+    // V5: the specific variation follows the pitch and situation —
+    // swing on green, spin on dusty, bounce on hard, cutters/slower
+    // balls on flat, yorkers/slower balls at the death.
     var seq = state.ballSeq % 4;
-    var type, aimX, aimY;
+    var variation, aimX, aimY;
     var r = Math.random();
-    if (death && r < 0.5) { // wide yorker / yorker at the toes
-      type = 'yorker'; aimX = GCC.pick([-0.62, -0.5, 0.08, -0.08]); aimY = GCC.rand(0, 0.12);
-    } else if (seq === 1 && r < 0.55) { // set-up bouncer
-      type = 'bouncer'; aimX = GCC.rand(0.05, 0.4); aimY = GCC.rand(0.82, 1);
-    } else if (seq === 2 && r < 0.5) { // follow it full and straight
-      type = 'fast'; aimX = GCC.rand(-0.15, 0.2); aimY = GCC.rand(0.12, 0.3);
-    } else if (r < (diff === 'easy' ? 0.34 : 0.24)) { // spin
-      type = 'spin'; aimX = GCC.rand(-0.45, 0.45); aimY = GCC.rand(0.3, 0.62);
+    var spinP = diff === 'easy' ? 0.34 : diff === 'hard' ? 0.22 : 0.24;
+    if (pitchType === 'dusty') spinP += 0.22;
+    else if (pitchType === 'green') spinP -= 0.1;
+    else if (pitchType === 'flat') spinP += 0.04;
+    else if (pitchType === 'hard') spinP -= 0.05;
+    spinP = GCC.clamp(spinP, 0.05, 0.6);
+    if (death && r < 0.55) { // death bowling: yorker, slower ball, cutter
+      variation = GCC.pick(['yorker', 'yorker', 'yorker', 'slower', 'off-cutter']);
+      if (variation === 'yorker') {
+        aimX = GCC.pick([-0.62, -0.5, 0.08, -0.08]); aimY = GCC.rand(0, 0.12);
+      } else { aimX = GCC.rand(-0.35, 0.3); aimY = GCC.rand(0.35, 0.65); }
+      field = 'death';
+    } else if (seq === 1 && r < (pitchType === 'hard' ? 0.7 : 0.55)) {
+      variation = 'bouncer'; aimX = GCC.rand(0.05, 0.4); aimY = GCC.rand(0.82, 1);
+      if (Math.random() < 0.4) field = 'pace-bounce';
+    } else if (seq === 2 && r < 0.5) { // follow it full, swinging if green
+      variation = pitchType === 'green'
+        ? GCC.pick(['inswing', 'outswing', 'inswing', 'outswing', 'stock'])
+        : GCC.pick(['stock', 'inswing', 'outswing']);
+      aimX = GCC.rand(-0.15, 0.2); aimY = GCC.rand(0.12, 0.3);
+    } else if (Math.random() < spinP) { // spin, trickier on a dusty deck
+      variation = pitchType === 'dusty'
+        ? GCC.pick(['off-spin', 'leg-spin', 'googly', 'leg-spin', 'googly'])
+        : GCC.pick(['off-spin', 'off-spin', 'leg-spin', 'googly']);
+      aimX = GCC.rand(-0.45, 0.45); aimY = GCC.rand(0.3, 0.62);
       if (Math.random() < 0.5) field = 'spin-trap';
     } else {
-      var types = diff === 'hard' ? ['fast', 'fast', 'yorker', 'bouncer']
-        : diff === 'easy' ? ['fast', 'fast', 'fast', 'bouncer']
-        : ['fast', 'fast', 'yorker', 'bouncer'];
-      type = GCC.pick(types);
-      if (type === 'yorker') { aimX = GCC.rand(-0.35, 0.3); aimY = GCC.rand(0, 0.14); }
-      else if (type === 'bouncer') { aimX = GCC.rand(-0.1, 0.45); aimY = GCC.rand(0.8, 1); }
-      else {
+      var pool = pitchType === 'green'
+        ? ['inswing', 'outswing', 'inswing', 'outswing', 'stock', 'off-cutter']
+        : pitchType === 'dusty'
+        ? ['stock', 'off-cutter', 'leg-cutter', 'slower', 'stock']
+        : pitchType === 'hard'
+        ? ['stock', 'bouncer', 'stock', 'yorker', 'inswing']
+        : pitchType === 'flat'
+        ? ['stock', 'slower', 'off-cutter', 'leg-cutter', 'yorker', 'stock']
+        : ['stock', 'stock', 'yorker', 'bouncer'];
+      if (diff === 'easy') pool = pool.concat(['stock', 'stock']);
+      variation = GCC.pick(pool);
+      if (variation === 'yorker') { aimX = GCC.rand(-0.35, 0.3); aimY = GCC.rand(0, 0.14); }
+      else if (variation === 'bouncer') { aimX = GCC.rand(-0.1, 0.45); aimY = GCC.rand(0.8, 1); }
+      else if (variation === 'inswing') {
+        aimX = GCC.rand(-0.1, 0.3); aimY = GCC.pick([0.25, 0.4, 0.52]) + GCC.rand(-0.05, 0.05);
+      } else if (variation === 'outswing') {
+        aimX = GCC.rand(-0.45, -0.1); aimY = GCC.pick([0.25, 0.4, 0.52]) + GCC.rand(-0.05, 0.05);
+      } else {
         // Mostly a fourth-stump channel, occasionally straight or wide.
         aimX = GCC.pick([-0.42, -0.32, -0.22, -0.1, 0.05, 0.2, 0.38]) + GCC.rand(-0.06, 0.06);
         aimY = GCC.pick([0.28, 0.45, 0.52, 0.6, 0.72]) + GCC.rand(-0.05, 0.05);
@@ -1140,12 +1727,22 @@
     }
     var relMean = diff === 'hard' ? 0.84 : diff === 'easy' ? 0.52 : 0.69;
     var release = GCC.clamp(GCC.gauss(relMean, 0.15), 0.08, 0.99);
-    var slower = (type === 'fast' || type === 'yorker') &&
-      Math.random() < (diff === 'hard' ? 0.2 : 0.12);
-    var intended = GCC.deliveryFromAim(aimX, aimY, type, slower);
+    // Power by intent: yorkers/bouncers are bowled hard, slower balls
+    // and spin are floated up. Harder difficulty = more power overall.
+    var power;
+    if (variation === 'slower') power = GCC.rand(0.45, 0.65);
+    else if (variation === 'yorker' || variation === 'bouncer') power = GCC.rand(0.72, 0.95);
+    else if (GCC.variationById(variation).kind === 'spin') power = GCC.rand(0.45, 0.8);
+    else if (diff === 'hard') power = GCC.rand(0.65, 0.95);
+    else if (diff === 'easy') power = GCC.rand(0.35, 0.75);
+    else power = GCC.rand(0.5, 0.85);
+    var intended = GCC.deliveryFromAim(aimX, aimY, null, false, {
+      variation: variation, power: power, pitch: state.pitch
+    });
     intended.field = field;
     var actual = GCC.applyReleaseDeviation(intended, release);
     actual.field = field;
+    actual.pitch = state.pitch;
     return actual;
   };
 
@@ -1155,7 +1752,7 @@
     var diff = state.difficulty;
     delivery = GCC.normalizeDelivery(delivery);
     // V4: tighter AI timing to stay competitive under stricter windows.
-    var sigma = diff === 'hard' ? 62 : diff === 'easy' ? 118 : 80;
+    var sigma = diff === 'hard' ? 58 : diff === 'easy' ? 112 : 74;
     var profile = GCC.deliveryProfile(delivery);
     // Harder balls still disturb AI timing, but less than v3 — the
     // narrower timing window already does much of that work.
@@ -1166,6 +1763,8 @@
       var rrr = needed / (left / 6);
       aggression = GCC.clamp(rrr / 14, 0.25, 1);
       sigma *= (0.95 + aggression * 0.08);
+    } else if (GCC.ballsLeft(state) <= 12) {
+      aggression = 0.8; // death overs: swing hard
     }
     // Crease movement with intent.
     var creaseX = 0;
@@ -1173,13 +1772,16 @@
     if (delivery.type === 'spin' && moveR < 0.3) creaseX = GCC.rand(-0.75, -0.35); // across to sweep
     else if (delivery.aimX < -0.35 && moveR < 0.28) creaseX = GCC.rand(0.3, 0.65); // back away to cut
     else if (moveR < 0.16) creaseX = GCC.rand(-0.3, 0.3);
-    var defendP = state.wickets >= state.wicketsLimit - 1 ? 0.2 : 0.07;
+    var defendP = state.wickets >= state.wicketsLimit - 1 ? 0.2
+      : aggression > 0.7 ? 0.02 : 0.07;
     if (Math.random() < defendP) {
       return { shotId: 'defend', foot: 'front', dir: 'defend', direction: 'defend',
+        mode: 'defence', loft: false,
         timing: GCC.gauss(0, sigma * 0.8), power: 0.1, creaseX: creaseX };
     }
     if (GCC.isWideAim(delivery.aimX) && Math.random() < 0.5) {
-      return { shotId: 'leave', foot: 'auto', dir: 'leave', direction: 'leave', timing: 0, power: 0, creaseX: creaseX };
+      return { shotId: 'leave', foot: 'auto', dir: 'leave', direction: 'leave',
+        mode: 'defence', loft: false, timing: 0, power: 0, creaseX: creaseX };
     }
     // Candidate combos scored by suitability; AI usually picks a good one.
     var candidates = GCC.SHOT_COMBOS.map(function (c) {
@@ -1192,10 +1794,11 @@
     var chosen = candidates[pickIdx].combo;
     var mean = aggression > 0.75 ? -15 : 0;
     var loft = chosen.id !== 'dig-out' && delivery.length !== 'yorker' &&
-      Math.random() < (aggression > 0.7 ? 0.45 : aggression > 0.45 ? 0.18 : 0.06);
+      Math.random() < (aggression > 0.7 ? 0.42 : aggression > 0.45 ? 0.13 : 0.05);
     return {
       shotId: chosen.id, foot: chosen.foot, dir: chosen.dir,
       direction: GCC.legacyDirection(chosen),
+      mode: loft ? 'loft' : 'stroke',
       timing: GCC.gauss(mean, sigma), loft: loft, creaseX: creaseX,
       // Lofted = full swing; ground shots are timed/placed, harder
       // when chasing. Mirrors the human swipe power scale.

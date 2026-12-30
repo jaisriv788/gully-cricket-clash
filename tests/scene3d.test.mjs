@@ -266,4 +266,237 @@ console.log('  v3 fields/aim/crease/shots: PASS');
   console.log('  v4 2D fallback: PASS');
 }
 
+
+// --- V5: default camera is batsman-prominent, modes unchanged ---
+{
+  assert.strictEqual(api.getCameraMode(), 'broadcast', 'default mode name kept');
+  api.resize(1280, 720); // landscape-first
+  frames({ ...base, phase: 'idle', phaseStart: now }, 40);
+  let cam = api._test.getCameraState();
+  assert.strictEqual(cam.mode, 'broadcast');
+  assert(cam.fov <= 40.5, 'landscape telephoto fov=' + cam.fov);
+  assert(cam.pos.z <= 24.5 && cam.pos.y <= 6.5,
+    'landscape camera low/close pos=' + JSON.stringify(cam.pos));
+  assert(cam.target.z <= -6.5, 'target on the striker, z=' + cam.target.z);
+  api.resize(390, 844); // portrait still playable: pulled back + wider
+  frames({ ...base, phase: 'idle', phaseStart: now }, 50);
+  cam = api._test.getCameraState();
+  assert(cam.portrait && cam.fov >= 50 && cam.pos.z >= 27,
+    'portrait framing fov=' + cam.fov + ' z=' + cam.pos.z);
+  api.resize(1280, 720);
+  frames({ ...base, phase: 'idle', phaseStart: now }, 20);
+  console.log('  v5 camera: PASS');
+}
+
+// --- V5: delivery variation paths ---
+{
+  const sample = api._test.sampleDelivery;
+  const pace = (variation, power) => ({
+    line: 0, length: 'good', type: 'fast', aimX: 0, aimY: 0.52, variation, power
+  });
+  // Swing: opposite late movement + opposite contact shift.
+  const inLate = sample(pace('inswing', 0.8), 0.8);
+  const outLate = sample(pace('outswing', 0.8), 0.8);
+  assert(inLate.x > outLate.x + 0.3,
+    'inswing curves leg-side of outswing late: ' + inLate.x + ' vs ' + outLate.x);
+  assert(sample(pace('inswing', 0.8), 1).contact.x > 0.2, 'inswing contact +X');
+  assert(sample(pace('outswing', 0.8), 1).contact.x < -0.2, 'outswing contact -X');
+  // Spin turn after bounce; googly opposite to leg-spin.
+  const spin = (variation) => ({
+    line: 0, length: 'good', type: 'spin', aimX: 0, aimY: 0.52, variation, power: 0.7
+  });
+  const off = sample(spin('off-spin'), 1);
+  const leg = sample(spin('leg-spin'), 1);
+  const googly = sample(spin('googly'), 1);
+  assert(Math.abs(off.bounce.x) < 0.01 && Math.abs(leg.bounce.x) < 0.01,
+    'spin deviation happens after the bounce');
+  assert(off.contact.x > 0.25 && leg.contact.x < -0.25,
+    'off/leg turn opposite: ' + off.contact.x + ' vs ' + leg.contact.x);
+  assert(googly.contact.x > 0.25, 'googly turns with off-spin, against leg-spin');
+  // Cutters seam the same way, smaller.
+  const offCut = sample(pace('off-cutter', 0.7), 1);
+  const legCut = sample(pace('leg-cutter', 0.7), 1);
+  assert(offCut.contact.x > 0.1 && legCut.contact.x < -0.1, 'cutters seam opposite');
+  assert(Math.abs(offCut.contact.x) < Math.abs(off.contact.x), 'cutter seam < spin turn');
+  // Slower lags mid-flight but contact instant/point sync is kept;
+  // power moves the ball ahead/behind inside the same duration.
+  const stockMid = sample(pace('stock', 0.68), 0.5);
+  const slowerMid = sample(pace('slower', 0.35), 0.5);
+  assert(slowerMid.z > stockMid.z + 0.8,
+    'slower visibly behind mid-flight z=' + slowerMid.z + ' vs ' + stockMid.z);
+  assert.strictEqual(sample(pace('slower', 0.35), 1).z,
+    sample(pace('stock', 0.68), 1).z, 'same contact point/time');
+  assert(sample(pace('stock', 0.95), 0.5).z < sample(pace('stock', 0.15), 0.5).z - 0.3,
+    'higher power is ahead mid-flight');
+  // Yorker full at the toes, bouncer high.
+  const yorker = sample(pace('yorker', 0.85), 1);
+  assert(yorker.contact.y < 0.2 && yorker.bounce.z < -8.3,
+    'yorker at toes y=' + yorker.contact.y + ' bounceZ=' + yorker.bounce.z);
+  const bouncer = sample(pace('bouncer', 0.85), 1);
+  assert(bouncer.contact.y > 1.4 && bouncer.bounce.z > -4,
+    'bouncer high/short y=' + bouncer.contact.y + ' bounceZ=' + bouncer.bounce.z);
+  // Mapping fallbacks: type / slower flag / profile / id.
+  assert.strictEqual(api._test.variationOf({ type: 'spin' }).id, 'off-spin');
+  assert.strictEqual(api._test.variationOf({ type: 'fast', slower: true }).id, 'slower');
+  assert.strictEqual(api._test.variationOf({ id: 'outswing' }).swing, -1);
+  const prof = api._test.variationOf({ profile: { variation: 'googly', power: 0.9 } });
+  assert.strictEqual(prof.id, 'googly');
+  assert.strictEqual(prof.power, 0.9);
+  console.log('  v5 variations: PASS');
+}
+
+// --- V5: pitch tint API + auto-read from state ---
+{
+  assert.strictEqual(api.setPitch('flat'), 'flat');
+  const flatPitch = api._test.pitchMat.color.getHex();
+  const flatGrass = api._test.groundMat.color.getHex();
+  assert.strictEqual(api.setPitch('green'), 'green');
+  assert.notStrictEqual(api._test.pitchMat.color.getHex(), flatPitch, 'green pitch tint');
+  assert.notStrictEqual(api._test.groundMat.color.getHex(), flatGrass, 'green grass tint');
+  assert.strictEqual(api._test.pitchCracks.visible, false);
+  frames({ ...base, phase: 'idle', phaseStart: now, pitch: { type: 'dusty' } }, 4);
+  assert.strictEqual(api.getPitch(), 'dusty', 'auto-read state.pitch');
+  assert.strictEqual(api._test.pitchCracks.visible, true, 'dusty cracks show');
+  assert.strictEqual(api.setPitch({ pitch: { type: 'hard' } }), 'hard');
+  assert.strictEqual(api._test.pitchSheen.visible, true, 'hard sheen shows');
+  assert.strictEqual(api._test.pitchCracks.visible, false);
+  assert.strictEqual(api.setPitch('nonsense'), 'hard', 'unknown pitch keeps current');
+  assert.strictEqual(api.setPitch({ pitchType: 'flat' }), 'flat');
+  console.log('  v5 pitch: PASS');
+}
+
+// --- V5: celebrations (boundary / wicket / win) ---
+{
+  ballCycle(base.delivery, 'straight',
+    { runs: 6, wicket: false, dismissal: null, extra: null, shotName: 'Straight drive', loft: true },
+    { shotLoft: true });
+  let celeb = api.getCelebration();
+  assert.strictEqual(celeb.kind, 'boundary');
+  assert.strictEqual(celeb.side, 'batting');
+  assert(celeb.excitement > 0.6, 'crowd excitement boosted ' + celeb.excitement);
+  assert(api._test.getStriker().pose.handR.y > 1.75,
+    'batsman raises bat, handR.y=' + api._test.getStriker().pose.handR.y);
+  ballCycle({ line: 0, length: 'yorker', type: 'yorker', variation: 'yorker' }, null,
+    { runs: 0, wicket: true, dismissal: 'bowled', extra: null, shotName: 'No shot' });
+  celeb = api.getCelebration();
+  assert.strictEqual(celeb.kind, 'wicket');
+  assert.strictEqual(celeb.side, 'bowling');
+  assert(api._test.bowler.pose.handR.y > 1.6,
+    'bowler celebrates wicket, handR.y=' + api._test.bowler.pose.handR.y);
+  api.triggerCelebration('win');
+  frames({ ...base, phase: 'idle', phaseStart: now }, 12);
+  celeb = api.getCelebration();
+  assert.strictEqual(celeb.kind, 'win', 'manual win trigger');
+  assert(api._test.getStriker().pose.handR.y > 1.75, 'winner raises bat');
+  api.triggerCelebration(null);
+  frames({ ...base, phase: 'result', phaseStart: now, result: { winner: 0 } }, 12);
+  assert.strictEqual(api.getCelebration().kind, 'win', 'result phase celebrates');
+  frames({ ...base, phase: 'idle', phaseStart: now }, 6);
+  assert.strictEqual(api.getCelebration().kind, null, 'celebration clears');
+  console.log('  v5 celebrations: PASS');
+}
+
+// --- V5: generic player identity + left-hand striker ---
+{
+  const players = [
+    [{ name: 'A. One', hand: 'L', number: 99, height: 1.9, build: 'broad', skinTone: 0x6f4423 },
+     { name: 'B. Two', hand: 'R', number: 12 }],
+    [{ name: 'C. Three', hand: 'R', number: 7 }]
+  ];
+  frames({ ...base, phase: 'idle', phaseStart: now, players, batting: 0,
+    strikerIdx: 0, nonStrikerIdx: 1, bowlerIdx: 0 }, 30);
+  assert.strictEqual(api._test.getStrikerHandedness(), 'left');
+  const ident = api._test.getIdentity('striker');
+  assert.strictEqual(ident.number, 99);
+  assert.strictEqual(ident.handedness, 'left');
+  assert(ident.height > 1.03 && ident.build > 1.05,
+    'height/build applied ' + ident.height + '/' + ident.build);
+  assert.strictEqual(api._test.getStriker().mats.skin.color.getHex(), 0x6f4423);
+  assert(api._test.getStriker().root.position.x < -0.2,
+    'left-hander stands mirrored, x=' + api._test.getStriker().root.position.x);
+  assert(api._test.getStriker().root.scale.y > 1.03, 'root scaled by height');
+  frames({ ...base, phase: 'idle', phaseStart: now }, 30);
+  assert.strictEqual(api._test.getStrikerHandedness(), 'right', 'defaults restore');
+  assert(api._test.getStriker().root.position.x > 0.2, 'right-hander back on leg side');
+  assert.strictEqual(api._test.getStriker().root.scale.y, 1);
+  console.log('  v5 identity: PASS');
+}
+
+// --- V5: 2D fallback parity (variation label/path, pitch tint,
+//     celebration label, identity, landscape layout) ---
+{
+  const fs = await import('node:fs');
+  const vm = await import('node:vm');
+  const texts = [], stops = [];
+  const ctxTarget = {};
+  const ctx = new Proxy(ctxTarget, {
+    get(t, prop) {
+      if (prop === 'createLinearGradient' || prop === 'createRadialGradient') {
+        return () => ({ addColorStop: (o, col) => stops.push(String(col)) });
+      }
+      if (prop === 'fillText') return (txt) => texts.push(String(txt));
+      if (prop in t) return t[prop];
+      return () => {};
+    },
+    set(t, prop, value) { t[prop] = value; return true; }
+  });
+  const sandbox = { window: { GCC }, console };
+  vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(new URL('../js/render.js', import.meta.url), 'utf8'), sandbox);
+  const render2d = sandbox.window.GCC.render;
+  const scene2d = {
+    battingTeam: bat, bowlingTeam: bowl, reserveBottom: 120, excitement: 0.2,
+    shotDirection: 'straight'
+  };
+  const t2 = 9000;
+  render2d.draw(ctx, 1280, 720, { ...scene2d, phase: 'delivery', phaseStart: t2,
+    deliveryMs: 1100, pitch: { type: 'green' },
+    delivery: { line: 0, length: 'good', type: 'fast', aimX: 0, aimY: 0.52,
+      variation: 'outswing', power: 0.8 } }, t2 + 400);
+  assert(texts.some((x) => x.includes('OUTSWING')), '2D variation label drawn');
+  assert(stops.includes('#c2cd8d') || stops.includes('#239644'),
+    '2D green pitch/grass tint used');
+  assert.strictEqual(render2d.getPitch(), 'green', '2D auto-read pitch');
+  stops.length = 0; texts.length = 0;
+  assert.strictEqual(render2d.setPitch('dusty'), 'dusty');
+  render2d.draw(ctx, 1280, 720, { ...scene2d, phase: 'idle', phaseStart: t2,
+    delivery: base.delivery }, t2 + 100);
+  assert(stops.includes('#d3a868'), '2D dusty pitch tint via setPitch');
+  render2d.setPitch('flat');
+  texts.length = 0;
+  render2d.draw(ctx, 1280, 720, { ...scene2d, phase: 'outcome', phaseStart: t2,
+    outcomeMs: 3200, delivery: base.delivery,
+    outcome: { runs: 6, wicket: false, dismissal: null, extra: null, sector: 0 } },
+    t2 + 2200);
+  assert(texts.some((x) => x.includes('BOUNDARY')), '2D boundary celebration label');
+  assert.strictEqual(render2d.getCelebration().kind, 'boundary');
+  render2d.triggerCelebration('win');
+  texts.length = 0;
+  render2d.draw(ctx, 1280, 720, { ...scene2d, phase: 'idle', phaseStart: t2,
+    delivery: base.delivery }, t2 + 3000);
+  assert(texts.some((x) => x.includes('WINNERS')), '2D win celebration label');
+  render2d.triggerCelebration(null);
+  const sample2d = render2d._test.sampleDelivery;
+  const pace2d = (variation, power) => ({ line: 0, length: 'good', type: 'fast',
+    aimX: 0, aimY: 0.52, variation, power });
+  assert(sample2d(pace2d('inswing', 0.8), 1280, 720, 1).contact.x >
+    sample2d(pace2d('outswing', 0.8), 1280, 720, 1).contact.x + 10,
+    '2D swing directions differ');
+  const spin2d = (variation) => ({ line: 0, length: 'good', type: 'spin',
+    aimX: 0, aimY: 0.52, variation, power: 0.7 });
+  assert(sample2d(spin2d('off-spin'), 1280, 720, 1).contact.x >
+    sample2d(spin2d('leg-spin'), 1280, 720, 1).contact.x + 10,
+    '2D spin directions differ');
+  assert(sample2d(pace2d('slower', 0.35), 1280, 720, 0.85).y >
+    sample2d(pace2d('stock', 0.68), 1280, 720, 0.85).y + 10,
+    '2D slower ball lags mid-flight');
+  const ident2d = render2d._test.identityOf(
+    { players: [[{ name: 'A. One', hand: 'L' }], []], batting: 0, strikerIdx: 0 },
+    'striker');
+  assert.strictEqual(ident2d.handedness, 'left', '2D left-hand identity');
+  assert(render2d.layout(1280, 720, {}).batH > render2d.layout(390, 844, {}).batH,
+    '2D landscape batsman larger');
+  console.log('  v5 2D fallback: PASS');
+}
+
 console.log('scene3d.test.mjs PASS (renders=' + renders + ', meshes=' + meshes + ')');

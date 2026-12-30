@@ -19,6 +19,7 @@
 <header id="topbar">
   <div id="brand"><span class="brand-ball" aria-hidden="true"></span> Gully Cricket <strong>Clash</strong></div>
   <div id="topbar-actions">
+    <button id="btn-scorecard" class="icon-btn hidden" title="Live scorecard" aria-label="Live scorecard">🧾</button>
     <button id="btn-wagon" class="icon-btn hidden" title="Wagon wheel &amp; pitch map" aria-label="Wagon wheel and pitch map">📊</button>
     <button id="btn-camera" class="icon-btn" title="Camera: Broadcast (C)" aria-label="Change camera">🎥</button>
     <button id="btn-help" class="icon-btn" title="How to play" aria-label="How to play">?</button>
@@ -35,22 +36,32 @@
     <span id="hud-overs">(0.0 ov)</span>
   </div>
   <div id="hud-sub"></div>
-  <div id="hud-meta"><span id="hud-speed" aria-label="Last ball speed"></span><span id="hud-rrr"></span></div>
+  <div id="hud-players"><span id="hud-striker"></span><span id="hud-nonstriker"></span><span id="hud-bowler"></span></div>
+  <div id="hud-meta"><span id="hud-speed" aria-label="Last ball speed"></span><span id="hud-rrr"></span><span id="hud-target"></span></div>
   <div id="hud-balls" aria-label="This over"></div>
 </div>
 
+<!-- V5 timing strip: early / perfect / late marker after each shot -->
+<div id="timing-strip" class="hidden" role="status" aria-label="Shot timing">
+  <span class="timing-zone early">EARLY</span><span class="timing-zone perfect">PERFECT</span><span class="timing-zone late">LATE</span>
+  <div id="timing-marker"></div><span id="timing-strip-label"></span>
+</div>
+<!-- V5 field diagram corner (visible during play) -->
+<div id="field-diagram-wrap" class="hidden"><canvas id="field-diagram" width="132" height="132" aria-label="Field diagram"></canvas><div id="field-diagram-label">Field</div></div>
+<div id="rotate-hint" class="hidden">📱 Tip: rotate to landscape for the full match layout — portrait works too. <button id="btn-rotate-dismiss" aria-label="Dismiss rotate hint">✕</button></div>
+
 <!-- Big centre banner: FOUR! SIX! WICKET! -->
-<div id="banner" class="hidden"><span id="banner-text"></span></div>
+<div id="banner" class="hidden"><span id="banner-text"></span><span id="banner-sub"></span></div>
 
 <!-- Commentary line -->
-<div id="commentary" class="hidden"></div>
+<div id="commentary" class="hidden"><div id="commentary-history"></div><div id="commentary-latest"></div></div>
 
 <!-- Timing feedback: Perfect / Good / Early / Late -->
 <div id="timing-feedback" class="hidden" role="status"></div>
 
 <!-- Bowling release meter -->
 <div id="release-meter" class="hidden" aria-hidden="true">
-  <div class="meter-label">Release! Press <strong>Space</strong> / tap <strong>RELEASE</strong> in the green</div>
+  <div class="meter-label">Power meter — tap <strong>RELEASE</strong> / press <strong>Space</strong> in the sweet zone (right = max pace, spray risk)</div>
   <div class="meter-track">
     <div class="meter-good"></div>
     <div class="meter-perfect"></div>
@@ -95,7 +106,7 @@
     </button>
   </div>
   <button id="btn-guide-menu" class="btn primary big guide-menu-btn">📖 How to Play — shot combos &amp; controls</button>
-  <p class="fineprint">Keyboard on PC · Swipe gestures on mobile · Refresh-safe, nothing is stored after you close the tab.</p>
+  <p class="fineprint">Landscape joystick + Defence/Stroke/Loft · Keyboard on PC · Refresh-safe, nothing is stored after you close the tab.</p>
 </section>
 
 <!-- ============ SETUP ============ -->
@@ -125,21 +136,23 @@
   </div>
 
   <div class="setup-block" id="block-match-settings">
-    <h3>Overs per side</h3>
+    <h3>Format</h3>
     <div class="segmented" id="overs-preset">
-      <button data-overs="1" class="seg">1</button>
-      <button data-overs="2" class="seg active">2</button>
-      <button data-overs="5" class="seg">5</button>
-      <button data-overs="custom" class="seg">Custom</button>
+      <button data-overs="2" data-format="2" class="seg active">2 overs</button>
+      <button data-overs="5" data-format="5" class="seg">5 overs</button>
+      <button data-overs="10" data-format="10" class="seg">10 overs</button>
+      <button data-overs="20" data-format="20" class="seg">20 overs</button>
+      <button data-overs="custom" data-format="custom" class="seg">Custom</button>
     </div>
     <div id="custom-overs-row" class="custom-row hidden">
-      <label>Overs <input id="input-custom-overs" type="number" min="1" max="20" value="3"></label>
+      <label>Overs <input id="input-custom-overs" type="number" min="1" max="20" value="1"></label>
     </div>
     <h3>Wickets per side</h3>
     <div class="segmented" id="wickets-preset">
       <button data-wickets="1" class="seg">1</button>
       <button data-wickets="3" class="seg active">3</button>
       <button data-wickets="5" class="seg">5</button>
+      <button data-wickets="8" class="seg">8</button>
       <button data-wickets="10" class="seg">10</button>
       <button data-wickets="custom" class="seg">Custom</button>
     </div>
@@ -158,11 +171,11 @@
   </div>
 
   <div class="setup-block" id="block-bat-first">
-    <h3 id="label-bat-first">Who bats first?</h3>
+    <h3 id="label-bat-first">Toss / who bats first?</h3>
     <div class="segmented" id="bat-first">
-      <button data-first="a" class="seg active" id="first-a">Me</button>
+      <button data-first="a" class="seg" id="first-a">Me</button>
       <button data-first="b" class="seg" id="first-b">Opponent</button>
-      <button data-first="toss" class="seg">🪙 Toss</button>
+      <button data-first="toss" class="seg active">🪙 Toss</button>
     </div>
   </div>
 
@@ -192,6 +205,49 @@
   </div>
 </section>
 
+<!-- ============ TOSS ============ -->
+<section id="panel-toss" class="panel hidden">
+  <h2>🪙 The Toss</h2>
+  <div id="toss-coin" aria-hidden="true"><div id="toss-coin-inner"><span class="coin-face coin-heads">H</span><span class="coin-face coin-tails">T</span></div></div>
+  <p id="toss-text" class="break-text">Call heads or tails.</p>
+  <p id="toss-status" class="hint"></p>
+  <div class="panel-actions center" id="toss-call-row">
+    <button id="btn-toss-heads" class="btn primary big">Heads</button>
+    <button id="btn-toss-tails" class="btn primary big">Tails</button>
+  </div>
+  <div class="panel-actions center hidden" id="toss-choice-row">
+    <button id="btn-toss-bat" class="btn primary big">🏏 Bat first</button>
+    <button id="btn-toss-bowl" class="btn primary big">🎯 Bowl first</button>
+  </div>
+</section>
+
+<!-- ============ PITCH REPORT ============ -->
+<section id="panel-pitch" class="panel hidden">
+  <h2>🌤️ Pitch Report</h2>
+  <div id="pitch-report" class="pitch-report"></div>
+  <p id="pitch-status" class="hint"></p>
+  <div class="panel-actions center">
+    <button id="btn-pitch-continue" class="btn primary big">See the teams ▶</button>
+  </div>
+</section>
+
+<!-- ============ BATTING ORDER ============ -->
+<section id="panel-order" class="panel wide-panel hidden">
+  <h2>📋 Teams &amp; Batting Order</h2>
+  <p id="order-status" class="hint">Use ▲▼ to reorder your XI, then confirm.</p>
+  <div id="order-teams" class="order-teams"></div>
+  <div class="panel-actions center">
+    <button id="btn-order-confirm" class="btn primary big">Confirm &amp; play ▶</button>
+  </div>
+</section>
+
+<!-- ============ LIVE SCORECARD ============ -->
+<section id="panel-scorecard" class="panel wide-panel hidden" role="dialog" aria-label="Live scorecard">
+  <h2>🧾 Scorecard</h2>
+  <div id="scorecard-body"></div>
+  <div class="panel-actions center"><button id="btn-scorecard-close" class="btn primary">Close</button></div>
+</section>
+
 <!-- ============ PASS & PLAY COVER ============ -->
 <section id="panel-pass" class="panel hidden">
   <div class="pass-icon">📱</div>
@@ -206,6 +262,7 @@
 <section id="panel-break" class="panel hidden">
   <h2 id="break-title">Innings Break</h2>
   <p id="break-text" class="break-text"></p>
+  <div id="break-scorecard" class="scorecard-slot"></div>
   <div class="wagon-slot"><canvas id="break-wagon-canvas" width="220" height="220" aria-label="Wagon wheel"></canvas></div>
   <div class="panel-actions center">
     <button id="btn-break-continue" class="btn primary big">Start 2nd Innings ▶</button>
@@ -218,6 +275,7 @@
   <h2 id="result-title">Result</h2>
   <p id="result-text" class="break-text"></p>
   <p id="result-score" class="hint"></p>
+  <div id="result-scorecard" class="scorecard-slot"></div>
   <div class="wagon-slot"><canvas id="result-wagon-canvas" width="220" height="220" aria-label="Wagon wheel"></canvas></div>
   <div class="panel-actions center">
     <button id="btn-rematch" class="btn primary big">Rematch ↻</button>
@@ -229,44 +287,58 @@
 <section id="panel-help" class="panel guide-panel hidden" role="dialog" aria-label="How to play">
   <h2>📖 How to Play</h2>
   <div class="help-body">
-    <h3>🎯 Objective</h3>
-    <p>Outscore your opponent. Each side bats once for the overs/wickets you chose (default 2 overs, 3 wickets — custom allowed). Most runs wins. No sign-up, no backend: online play connects your browsers directly.</p>
+    <h3>🎯 Objective &amp; match flow</h3>
+    <p>Outscore your opponent. Flow: <strong>setup → toss → pitch report → batting order → match → innings break (scorecard) → result (scorecard + wagon wheel)</strong>. Formats: <strong>2 / 5 / 10 / 20 overs</strong> presets or custom overs &amp; wickets. Refreshing mid-flow restores the exact screen; closing the tab deletes everything (sessionStorage only, no backend, no sign-up).</p>
 
-    <h3>🏏 Batting — swipe to hit (mobile) / keys (PC)</h3>
+    <h3>🪙 Toss, pitch &amp; teams</h3>
     <ul>
-      <li><strong>Mobile is swipe-only — no shot pad.</strong> As the ball reaches you, <strong>swipe anywhere on the pitch</strong> in the direction you want to hit it (8 directions). The shot fires the moment your swipe crosses a small threshold, so swipe timing is your shot timing — timing is stricter in v4, swipe as the ball arrives, not before. A faster, longer swipe = more power; a fast long swipe lofts it over the top (more sixes, more catches).</li>
-      <li><strong>Tap</strong> = leave. <strong>Press &amp; hold</strong> (or a short downward swipe) = defensive block.</li>
-      <li><strong>Footwork:</strong> tap the small <strong>FRONT / BACK</strong> chips before the ball (front = drive full balls, back = pull/cut short balls). FRONT/BACK chip + swipe direction gives all 16 shot combos below. On PC hold <strong>W</strong> front / <strong>S</strong> back; no footwork = auto.</li>
-      <li><strong>Move in the crease:</strong> on mobile, <strong>slowly drag left/right before the bowler releases</strong>; after release a swipe is your shot. On PC hold <strong>A / D</strong>. Moving <strong>across to the off side</strong> opens the flick &amp; sweep but exposes your stumps; <strong>backing away to leg</strong> opens the cut &amp; drive.</li>
-      <li><strong>PC shots:</strong> arrow keys (8 directions — diagonals are two arrows together, e.g. ↑+←), <strong>Space</strong> straight, hold <strong>Shift</strong> to loft, hold <strong>E</strong> to defend, <strong>L</strong> to leave.</li>
+      <li><strong>Toss:</strong> call <strong>Heads</strong> or <strong>Tails</strong>; the coin flips and the winner chooses <strong>Bat first</strong> or <strong>Bowl first</strong>. Vs Computer the AI calls/chooses for its side. Same Device: Player 1 calls, then pass the device to the winner to choose. Online: the guest calls, the host flips (host-authoritative), the winner chooses — if nobody answers in time it defaults (call = heads, choice = bat) so the game never stalls. You can also skip the toss in setup (Me / Opponent bats first).</li>
+      <li><strong>Pitch report:</strong> pitch type, weather, par score per over and what it means (turn, seam, bounce, batting paradise…). Read it before picking variations and fields.</li>
+      <li><strong>Batting order:</strong> both XIs are generic players with role, batting/bowling ratings and hand. Reorder <strong>your</strong> XI with ▲▼, then <strong>Confirm &amp; play</strong>. Online each player reorders their own XI and both must confirm (host starts; timeout auto-starts).</li>
+      <li><strong>Scorecard:</strong> tap 🧾 any time for the live scorecard (batting &amp; bowling figures, fall of wickets, both innings). It also shows automatically at the break and result. 📊 is the wagon wheel + pitch map.</li>
+    </ul>
+
+    <h3>🏏 Batting — joystick + Defence / Stroke / Loft + swipe</h3>
+    <p>Landscape-first layout: <strong>virtual joystick bottom-left</strong>, big <strong>Defence / Stroke / Loft</strong> buttons bottom-right, timing strip across the top, score strip along the bottom, field diagram in the corner. Portrait still plays (adapted layout + an optional rotate hint that never blocks).</p>
+    <ul>
+      <li><strong>Joystick:</strong> push <strong>◀ ▶</strong> to move in the crease (across to the off side opens flick/sweep but exposes your stumps; backing away to leg opens cut/drive). Push <strong>▲ = FRONT</strong> footwork, <strong>▼ = BACK</strong> footwork — it stays selected until you push the other way or double-tap the joystick for auto. FRONT/BACK chips do the same. PC: <strong>A/D</strong> crease, hold <strong>W</strong> front / <strong>S</strong> back.</li>
+      <li><strong>Shot modes — tap selects, swipe plays:</strong> tap <strong>Defence</strong>, <strong>Stroke</strong> or <strong>Loft</strong> to select the mode (highlighted), then <strong>swipe on the pitch</strong> in one of 8 directions to play the shot in that mode. <strong>Defence</strong> = dead-bat block, any swipe direction. <strong>Stroke</strong> = along the ground, placement + power from swipe speed/length. <strong>Loft</strong> = over the top (sixes or catches) whatever the swipe length. Swipe direction (8) × FRONT/BACK = all 16 combos below. Timing is strict: swipe as the ball arrives.</li>
+      <li><strong>Instant defend:</strong> <strong>double-tap or hold the Defence button</strong> while the ball is live to block immediately without swiping. A single tap only selects Defence mode.</li>
+      <li><strong>Tap on the pitch = leave.</strong> Press &amp; hold on the pitch, or a short downward swipe, = defensive block.</li>
+      <li><strong>PC keys:</strong> <strong>A/D</strong> crease · hold <strong>W/S</strong> footwork · <strong>arrow keys</strong> 8-way shot (diagonals = two arrows, e.g. ↑+←) · <strong>E</strong> select Defence mode (double-tap/hold E while ball live = instant defend) · <strong>Space</strong> Stroke straight · <strong>Shift</strong> select Loft mode (hold Shift + arrow also lofts) · <strong>L</strong> leave. <strong>1/2/3</strong> also select Defence/Stroke/Loft.</li>
+      <li><strong>Timing strip:</strong> after every shot the marker lands in EARLY / PERFECT / LATE so you can adjust. The score strip shows both teams, striker &amp; non-striker runs (balls), bowler figures, target/RRR, ball speed and this-over chips.</li>
     </ul>
     <h4>Shot combos — every shot, its keys / swipe, and the ball to play it against</h4>
     <div class="guide-table-wrap"><table class="guide-table" id="guide-shots">
-      <thead><tr><th>Shot</th><th>PC keys</th><th>Touch (swipe)</th><th>Best against</th></tr></thead>
+      <thead><tr><th>Shot</th><th>PC keys</th><th>Touch (joystick + swipe)</th><th>Best against</th></tr></thead>
       <tbody></tbody>
     </table></div>
-    <p>Auto footwork (no W/S): arrow alone plays the sensible shot for that direction — ↑ straight drive, ↖ cover drive, ← cut (short) / square drive (full), → pull (short) / flick (full), ↘ sweep vs spin, ↓ defend.</p>
+    <p>Auto footwork (no W/S, joystick centred): arrow/swipe alone plays the sensible shot — ↑ straight drive, ↖ cover drive, ← cut (short) / square drive (full), → pull (short) / flick (full), ↘ sweep vs spin, ↓ defend.</p>
 
-    <h3>🎯 Bowling — placement is in your hands</h3>
+    <h3>🎯 Bowling — joystick aim, variation wheel, power meter</h3>
     <ul>
-      <li><strong>Aim:</strong> <strong>drag on the pitch</strong> to place the ball exactly (the aim pad is a magnified inset of the same spot) — wide outside off to down leg, yorker to bouncer. Arrow keys / WASD nudge it on PC. Line &amp; length chips are quick presets that move the marker. The mini pitch map shows where your deliveries have landed.</li>
-      <li><strong>Delivery:</strong> ⚡ Fast · 🎯 Yorker · ⬆ Bouncer · 🌀 Spin, plus <strong>F / 🐢</strong> slower ball.</li>
-      <li><strong>Bowl:</strong> <strong>swipe up</strong> on the pitch (or Space / BOWL) to run in, then <strong>tap the pitch / RELEASE chip</strong> (or Space) with the release needle in the green. Perfect release = ball lands on your marker, quicker. Poor release = ball sprays off target and may be a no-ball. Ball speed shows on the scorebug after every delivery.</li>
-      <li>Set the batsman up: bouncer then full, wide yorkers at the death, spin into a trap field.</li>
+      <li><strong>Aim:</strong> <strong>drag on the pitch</strong>, use the <strong>bowling joystick</strong> (bottom-left), drag the aim inset, or tap Line/Length chips. Wide outside off to down leg, yorker to bouncer. PC: WASD/arrows nudge, 1–5 line, 6–9 length.</li>
+      <li><strong>Variation wheel:</strong> pick a delivery from the <strong>pace</strong> and <strong>spin</strong> groups before bowling — swing, cutters, slower balls, yorker, bouncer, off/leg-break, googly and more (table below). The selected variation is highlighted with its description. PC: <strong>Q</strong> cycles variations, <strong>F</strong> toggles the slower ball.</li>
+      <li><strong>Power meter (tap-timing):</strong> tap <strong>BOWL</strong> (or swipe up / Space) to run in — the needle sweeps the power meter. Tap <strong>RELEASE</strong> / press Space to lock it: left = gentle &amp; accurate, <strong>green sweet zone = pace + accuracy</strong>, far right = maximum pace but the ball sprays and no-ball risk rises. Variation + power + aim are synced online and validated by the host.</li>
+      <li><strong>Field:</strong> pick a field preset between balls (PC: <strong>G</strong> cycles); the corner field diagram shows the gaps. Set the batsman up: bouncer then full, wide yorkers at the death, spin into a trap field.</li>
     </ul>
+    <h4>Variations</h4>
+    <div class="guide-table-wrap"><table class="guide-table" id="guide-variations">
+      <thead><tr><th>Variation</th><th>Kind</th><th>What it does</th></tr></thead>
+      <tbody></tbody>
+    </table></div>
 
     <h3>🏃 Running &amp; fielding — you decide</h3>
     <ul>
-      <li>When the ball goes into a gap you get a short decision window. <strong>Batting:</strong> tap <strong>RUN!</strong> to push for the extra run or <strong>STAY</strong> to play safe (PC: <strong>R</strong> run / <strong>T</strong> stay; mobile: swipe up = run). Push too hard against good fielding and you can be <strong>run out</strong>.</li>
-      <li><strong>Fielding:</strong> move your fielder toward the ball — drag / swipe on mobile, arrow keys or WASD on PC — then tap <strong>THROW</strong> (PC: Space) to throw at the stumps. <strong>DIVE</strong> chip (PC: V, or double-tap) for the spectacular stop. Better movement + throw timing = fewer runs, more run outs.</li>
-      <li>Same device: both players act at once — batting player taps RUN/STAY, bowling player fields with the keys. Online: each player controls their own side; if you don't decide in time it defaults to stay / AI fielding, so the game never stalls.</li>
+      <li>Ball into a gap = short decision window. <strong>Batting:</strong> tap <strong>RUN!</strong> or <strong>STAY</strong> (PC: <strong>R</strong> / <strong>T</strong>; mobile swipe up = run). Push too hard and you can be <strong>run out</strong>.</li>
+      <li><strong>Fielding:</strong> drag/swipe to chase (PC arrows/WASD), tap <strong>THROW</strong> (Space) at the stumps, <strong>DIVE</strong> chip (V, or double-tap) for the spectacular stop.</li>
+      <li>Same device: both act at once. Online: each controls their own side; timeouts default to stay / AI fielding so the game never stalls.</li>
     </ul>
 
-    <h3>📊 Wagon wheel, pitch map &amp; replays</h3>
-    <p>Tap <strong>📊</strong> during a match for the <strong>wagon wheel</strong> (where every scoring shot went, both innings) and the <strong>pitch map</strong> (where every delivery pitched). They're also shown at the innings break and result. Boundaries, wickets and run outs get a slow-motion <strong>replay</strong> from a different angle — tap anywhere, press a key, or hit SKIP REPLAY to move on.</p>
+    <h3>📊 Wagon wheel, pitch map, commentary &amp; replays</h3>
+    <p>Tap <strong>📊</strong> for the <strong>wagon wheel</strong> and <strong>pitch map</strong> (also at break/result). The commentary ticker names the players and the shot. Boundaries, wickets and run outs get a slow-motion <strong>replay</strong> — tap anywhere, press a key, or hit SKIP REPLAY.</p>
 
     <h3>🧭 Field settings</h3>
-    <p>As bowler, pick a field before the match and change it between balls — fielders jog to their spots and the mini-map shows the gaps. Shots into a gap score more; shots at a fielder are dots or catches.</p>
     <div class="guide-table-wrap"><table class="guide-table" id="guide-fields">
       <thead><tr><th>Field</th><th>What it does</th><th>Use it when</th></tr></thead>
       <tbody></tbody>
@@ -274,19 +346,20 @@
 
     <h3>🎮 Modes</h3>
     <ul>
-      <li><strong>Vs Computer:</strong> AI bats, bowls, moves in the crease and sets fields. Easy / Normal / Hard.</li>
-      <li><strong>Same Device:</strong> two players pass &amp; play; a cover screen hides the bowler's aim and field.</li>
-      <li><strong>Online Room Code:</strong> create a room, share the code/link, friend joins from anywhere. Peer-to-peer, no server. If the host closes the tab, the match ends.</li>
+      <li><strong>Vs Computer:</strong> AI tosses, bats, bowls variations, picks shot modes, moves in the crease and sets fields. Easy / Normal / Hard.</li>
+      <li><strong>Same Device:</strong> two players pass &amp; play; cover screens hide the bowler's aim, variation and field.</li>
+      <li><strong>Online Room Code:</strong> create a room, share the code/link, friend joins from anywhere. Host-authoritative peer-to-peer, no server: toss call/choice, batting order, variation, power, shot mode and joystick crease movement all sync. If the host closes the tab, the match ends.</li>
     </ul>
 
     <h3>🎥 Camera &amp; saving</h3>
-    <p>Press <strong>C</strong> or the 🎥 button: Broadcast → Batting → Wide. Refreshing the tab restores your match exactly; closing the tab deletes everything.</p>
+    <p>Press <strong>C</strong> or 🎥: Broadcast → Batting → Wide. If 3D/WebGL is unavailable the 2D fallback plays the same game. Refresh restores your exact screen; closing the tab deletes everything.</p>
 
     <h3>💡 Tips</h3>
     <ul>
-      <li>Watch the landing marker and shrinking timing ring — swipe (or press the arrow) as the ring closes on the ball. Timing is stricter in v4: early swipes are punished.</li>
+      <li>Watch the timing strip: early = wait a fraction longer; late = start the swipe sooner.</li>
       <li>Front foot to full balls, back foot to short balls. Wrong footwork gets you out.</li>
-      <li>Check the field map: loft over a close infield, but never loft straight to a boundary rider.</li>
+      <li>Defence mode vs the new ball / a good spell; Loft only when the field allows it.</li>
+      <li>Check the pitch report: on a turner, spin variations + Spin Trap field; on a green top, swing it.</li>
       <li>Move across before the bowler bowls to unsettle their line — then flick or sweep.</li>
     </ul>
   </div>
@@ -307,6 +380,10 @@
 
 <!-- ============ BOTTOM CONTROLS: BOWLING ============ -->
 <div id="controls-bowling" class="controls hidden">
+  <div class="joystick-wrap bowl-joystick-wrap">
+    <div id="bowl-joystick" class="joystick" role="slider" aria-label="Bowling aim joystick" tabindex="0"><div class="joystick-knob"></div></div>
+    <div class="joystick-caption">AIM</div>
+  </div>
   <div class="bowl-layout">
     <div class="bowl-main">
       <div class="control-row">
@@ -337,6 +414,11 @@
           <button data-type="spin" class="seg">🌀 Spin</button>
         </div>
       </div>
+      <div class="control-row variation-row">
+        <span class="control-label">Variation</span>
+        <div id="variation-wheel" aria-label="Variation wheel"></div>
+      </div>
+      <p id="variation-desc" class="variation-desc"></p>
       <div class="control-row">
         <span class="control-label">Field</span>
         <div class="segmented small field-seg" id="bowl-field"></div>
@@ -368,13 +450,15 @@
       </div>
     </div>
   </div>
-  <p class="controls-hint">Drag on pitch = exact aim · swipe up = bowl · tap = release · PC: WASD/arrows aim · 1–5 line · 6–9 length · G field · F slower · Space bowl &amp; release</p>
+  <p class="controls-hint">Joystick/drag = aim · pick a variation · BOWL then RELEASE in the power sweet zone · PC: WASD aim · Q variation · G field · F slower · Space bowl &amp; release</p>
 </div>
 
 <!-- ============ BOTTOM CONTROLS: BATTING (swipe-only) ============ -->
 <div id="controls-batting" class="controls minimal hidden">
   <p id="batting-prompt" class="controls-prompt">Swipe to hit!</p>
-  <div class="bat-minimal">
+  <div class="joystick-wrap bat-joystick-wrap">
+    <div id="joystick" class="joystick" role="slider" aria-label="Batsman joystick: left right crease, up front foot, down back foot" tabindex="0"><div class="joystick-knob"></div></div>
+    <div class="joystick-caption"><span id="joystick-foot-label">AUTO</span></div>
     <div class="foot-row chips">
       <button id="btn-foot-front" class="foot-btn chip" aria-pressed="false">FRONT</button>
       <button id="btn-foot-back" class="foot-btn chip" aria-pressed="false">BACK</button>
@@ -384,11 +468,15 @@
         <div class="crease-stumps"></div>
         <div id="crease-dot"></div>
       </div>
-      <div class="crease-caption"><span>◀ across</span><span>drag before release</span><span>back away ▶</span></div>
+      <div class="crease-caption"><span>◀ across</span><span>crease</span><span>back away ▶</span></div>
     </div>
-    <div class="swipe-hint" aria-hidden="true">🏏 swipe = shot · tap = leave · hold = defend</div>
   </div>
-  <p class="controls-hint">PC: A/D crease · hold W/S footwork · arrows shot · Space straight · Shift loft · E defend · L leave</p>
+  <div class="shot-mode-wrap" role="group" aria-label="Shot mode">
+    <button id="btn-mode-defence" class="shot-mode-btn" data-shot-mode="defence" aria-pressed="false">🛡️<span>Defence</span><small>tap select · hold = block</small></button>
+    <button id="btn-mode-stroke" class="shot-mode-btn selected" data-shot-mode="stroke" aria-pressed="true">🏏<span>Stroke</span><small>along the ground</small></button>
+    <button id="btn-mode-loft" class="shot-mode-btn" data-shot-mode="loft" aria-pressed="false">🚀<span>Loft</span><small>over the top</small></button>
+  </div>
+  <p class="controls-hint">Joystick ◀▶ crease · ▲ FRONT ▼ BACK · tap mode, swipe pitch = shot · tap pitch = leave · PC: A/D · W/S · arrows · E defence · Space stroke · Shift loft · L leave</p>
 </div>
 
 <!-- ============ INTERACTIVE: RUNNING + FIELDING ============ -->

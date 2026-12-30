@@ -65,16 +65,35 @@
     btnFootFront: $('btn-foot-front'), btnFootBack: $('btn-foot-back'),
     creaseDot: $('crease-dot'),
     aimPad: $('aim-pad'), aimMarker: $('aim-marker'), aimReadout: $('aim-readout'),
-    fieldMap: $('field-map'), fieldMapLabel: $('field-map-label'), bowlField: $('bowl-field')
+    fieldMap: $('field-map'), fieldMapLabel: $('field-map-label'), bowlField: $('bowl-field'),
+    hudStriker: $('hud-striker'), hudNonStriker: $('hud-nonstriker'), hudBowler: $('hud-bowler'), hudTarget: $('hud-target'),
+    timingStrip: $('timing-strip'), timingMarker: $('timing-marker'), timingStripLabel: $('timing-strip-label'),
+    fieldDiagram: $('field-diagram'), fieldDiagramWrap: $('field-diagram-wrap'), fieldDiagramLabel: $('field-diagram-label'),
+    rotateHint: $('rotate-hint'), btnRotateDismiss: $('btn-rotate-dismiss'),
+    bannerSub: $('banner-sub'), commentaryLatest: $('commentary-latest'), commentaryHistory: $('commentary-history'),
+    joystick: $('joystick'), bowlJoystick: $('bowl-joystick'), joystickFootLabel: $('joystick-foot-label'),
+    modeBtns: document.querySelectorAll('.shot-mode-btn'),
+    variationWheel: $('variation-wheel'), variationDesc: $('variation-desc'),
+    tossPanel: $('panel-toss'), tossCoin: $('toss-coin'), tossText: $('toss-text'), tossStatus: $('toss-status'),
+    tossCallRow: $('toss-call-row'), tossChoiceRow: $('toss-choice-row'),
+    btnTossHeads: $('btn-toss-heads'), btnTossTails: $('btn-toss-tails'),
+    btnTossBat: $('btn-toss-bat'), btnTossBowl: $('btn-toss-bowl'),
+    pitchPanel: $('panel-pitch'), pitchReport: $('pitch-report'), pitchStatus: $('pitch-status'),
+    btnPitchContinue: $('btn-pitch-continue'),
+    orderPanel: $('panel-order'), orderTeams: $('order-teams'), orderStatus: $('order-status'),
+    btnOrderConfirm: $('btn-order-confirm'),
+    scorecardPanel: $('panel-scorecard'), scorecardBody: $('scorecard-body'),
+    btnScorecard: $('btn-scorecard'), btnScorecardClose: $('btn-scorecard-close'),
+    breakScorecard: $('break-scorecard'), resultScorecard: $('result-scorecard')
   };
-  var PANELS = [els.menu, els.setup, els.lobby, els.pass, els.breakPanel, els.result];
+  var PANELS = [els.menu, els.setup, els.lobby, els.pass, els.breakPanel, els.result, els.tossPanel, els.pitchPanel, els.orderPanel];
   var CONTROL_BARS = [els.controlsBowling, els.controlsBatting, els.controlsWaiting, els.controlsInteractive];
 
   /* ---------------- App state ---------------- */
   var setup = {
     mode: 'computer', teamA: 'IND', teamB: 'AUS',
     overs: 2, wickets: 3, difficulty: 'normal',
-    batFirst: 'a', onlineRole: 'host'
+    batFirst: 'toss', onlineRole: 'host'
   };
   var match = null;            // authoritative match state (host / local)
   var lobby = null;            // online lobby state before match starts
@@ -106,6 +125,8 @@
     footwork: null, moveDir: 0, creaseX: 0, remoteCreaseX: 0,
     lastCreaseSync: 0, pendingShotTimer: null, pendingShotAt: 0,
     meterActive: false, meterStart: 0, meterDuration: 1500, pendingDelivery: null,
+    shotMode: 'stroke', variation: 'stock', power: 0.62,
+    lastDefenceTapAt: 0, defenceHoldTimer: null, lastETapAt: 0,
     awaitingShot: false, shotTaken: false, resolved: true,
     contactTime: 0, ballSeq: 0, aiShot: null
   };
@@ -207,6 +228,325 @@
     }
     if (!Array.isArray(match.pitchMap)) match.pitchMap = [];
   }
+
+  /* ================= V5 defensive layer =================
+     state.js owns VARIATIONS / SHOT_MODES / FORMATS / toss / pitch /
+     players / card / commentaryFor / ensureV5. Everything below uses
+     those when present and falls back to local equivalents so the UI
+     works (and tests pass) while state.js is mid-edit. Fallback data
+     is only written into the match when the real field is absent. */
+  var FALLBACK_VARIATIONS = [
+    { id: 'stock-seam', name: 'Stock Seam', kind: 'pace', speed: 0.8, swing: 0.3, spin: 0, bounce: 0.5, difficulty: 0.4, desc: 'Hard length, seam upright — the stock ball.' },
+    { id: 'outswinger', name: 'Outswinger', kind: 'pace', speed: 0.78, swing: 0.85, spin: 0, bounce: 0.45, difficulty: 0.62, desc: 'Swings away late — nick bait outside off.' },
+    { id: 'inswinger', name: 'Inswinger', kind: 'pace', speed: 0.78, swing: -0.85, spin: 0, bounce: 0.45, difficulty: 0.62, desc: 'Curves into the pads and stumps.' },
+    { id: 'cross-seam', name: 'Cross-Seam', kind: 'pace', speed: 0.82, swing: 0.1, spin: 0, bounce: 0.75, difficulty: 0.55, desc: 'Hits the deck, extra bounce, hard to line up.' },
+    { id: 'slower-ball', name: 'Slower Ball', kind: 'pace', speed: 0.5, swing: 0.1, spin: 0, bounce: 0.4, difficulty: 0.6, desc: 'Same action, arrives late — swing early, sky it.' },
+    { id: 'off-cutter', name: 'Off-Cutter', kind: 'pace', speed: 0.58, swing: 0, spin: 0.45, bounce: 0.5, difficulty: 0.58, desc: 'Grips and cuts back in off the pitch.' },
+    { id: 'leg-cutter', name: 'Leg-Cutter', kind: 'pace', speed: 0.58, swing: 0, spin: -0.45, bounce: 0.5, difficulty: 0.58, desc: 'Grips and leaves the right-hander.' },
+    { id: 'knuckle', name: 'Knuckle Ball', kind: 'pace', speed: 0.52, swing: 0.2, spin: 0, bounce: 0.35, difficulty: 0.66, desc: 'Floats and dips — very hard to pick.' },
+    { id: 'yorker', name: 'Yorker', kind: 'pace', speed: 0.9, swing: 0.2, spin: 0, bounce: 0.05, difficulty: 0.7, desc: 'At the toes. Dig it out or lose the stumps.' },
+    { id: 'bouncer', name: 'Bouncer', kind: 'pace', speed: 0.88, swing: 0, spin: 0, bounce: 1, difficulty: 0.6, desc: 'Head height — hook it or duck.' },
+    { id: 'off-break', name: 'Off-Break', kind: 'spin', speed: 0.35, swing: 0, spin: 0.8, bounce: 0.5, difficulty: 0.55, desc: 'Turns into the right-hander.' },
+    { id: 'leg-break', name: 'Leg-Break', kind: 'spin', speed: 0.35, swing: 0, spin: -0.85, bounce: 0.55, difficulty: 0.62, desc: 'Big turn away — the classic wicket ball.' },
+    { id: 'googly', name: 'Googly', kind: 'spin', speed: 0.36, swing: 0, spin: 0.7, bounce: 0.5, difficulty: 0.72, desc: 'Looks like a leg-break, turns the other way.' },
+    { id: 'top-spinner', name: 'Top-Spinner', kind: 'spin', speed: 0.42, swing: 0, spin: 0.25, bounce: 0.85, difficulty: 0.6, desc: 'Dips and bounces — skied catches.' },
+    { id: 'arm-ball', name: 'Arm Ball', kind: 'spin', speed: 0.45, swing: 0.3, spin: 0.05, bounce: 0.35, difficulty: 0.58, desc: 'Skids straight on — LBW shout.' },
+    { id: 'flighted', name: 'Flighted', kind: 'spin', speed: 0.3, swing: 0, spin: 0.6, bounce: 0.45, difficulty: 0.5, desc: 'Tossed up — tempt the big shot.' }
+  ];
+  function variationsList() {
+    var v = (GCC.VARIATIONS && GCC.VARIATIONS.length) ? GCC.VARIATIONS : FALLBACK_VARIATIONS;
+    return v.filter(function (x) { return x && x.id; });
+  }
+  function variationById(id) {
+    var list = variationsList();
+    for (var i = 0; i < list.length; i++) if (list[i].id === id) return list[i];
+    return list[0];
+  }
+  function shotModesList() {
+    var m = GCC.SHOT_MODES;
+    if (Array.isArray(m) && m.length) return m.map(function (x) { return typeof x === 'string' ? x : x.id; }).filter(Boolean);
+    if (m && typeof m === 'object') return Object.keys(m);
+    return ['defence', 'stroke', 'loft'];
+  }
+  function validShotMode(mode) {
+    return shotModesList().indexOf(mode) >= 0 ? mode : 'stroke';
+  }
+  function formatsList() {
+    var f = GCC.FORMATS, out = [];
+    var wk = { 2: 3, 5: 5, 10: 10, 20: 10 };
+    if (Array.isArray(f)) f.forEach(function (x) {
+      var overs = typeof x === 'number' ? x : x && (x.overs || x.oversLimit);
+      if (overs) out.push({ overs: overs, wickets: (x && x.wickets) || wk[overs] || 10 });
+    });
+    if (!out.length) out = [2, 5, 10, 20].map(function (o) { return { overs: o, wickets: wk[o] }; });
+    return out;
+  }
+  var GENERIC_NAMES = [
+    ['A. Rao', 'V. Menon', 'K. Iyer', 'S. Patil', 'R. Khan', 'D. Bose', 'N. Verma', 'P. Singh', 'M. Das', 'T. Nair', 'J. Kulkarni'],
+    ['B. Carter', 'L. Smith', 'O. Brown', 'E. Taylor', 'H. Wilson', 'C. Davies', 'F. Evans', 'G. Thomas', 'I. Roberts', 'W. Walker', 'Y. Wright'],
+    ['Z. Ahmed', 'U. Farooq', 'Q. Sheikh', 'X. Iqbal', 'A. Malik', 'V. Hussain', 'K. Raza', 'S. Anwar', 'R. Butt', 'D. Aslam', 'N. Tariq'],
+    ['P. Fernando', 'M. Perera', 'T. Silva', 'J. Bandara', 'K. Mendis', 'R. Jayasuriya', 'S. Kumara', 'D. Herath', 'N. Fernando', 'A. Mathews', 'C. Karunaratne']
+  ];
+  var GENERIC_ROLES = ['Opener', 'Opener', 'Batter', 'Batter', 'Keeper', 'All-rounder', 'All-rounder', 'Bowler', 'Bowler', 'Bowler', 'Bowler'];
+  function fallbackPlayers(teamIdx) {
+    var names = GENERIC_NAMES[teamIdx % GENERIC_NAMES.length];
+    return names.map(function (name, i) {
+      var bowler = i >= 7, all = i === 5 || i === 6;
+      return {
+        name: name, role: GENERIC_ROLES[i],
+        bat: bowler ? 38 + ((i * 7) % 18) : 92 - i * 5,
+        bowl: bowler ? 88 - (i - 7) * 4 : all ? 72 - (i - 5) * 6 : 30 + ((i * 11) % 20),
+        hand: i % 4 === 2 ? 'L' : 'R',
+        style: bowler ? (i % 2 ? 'Spin' : 'Fast') : all ? 'Medium' : '—'
+      };
+    });
+  }
+  var FALLBACK_PITCHES = [
+    { type: 'Flat deck', weather: 'Sunny, light breeze', parPerOver: 11, desc: 'A batting paradise — true bounce, small margin for bowlers. Par is high; defend with yorkers and slower balls.' },
+    { type: 'Green top', weather: 'Overcast, humid', parPerOver: 7.5, desc: 'Grass and cloud: the ball will seam and swing early. Bowl first if you can; leave well outside off.' },
+    { type: 'Dry turner', weather: 'Hot and dry', parPerOver: 8, desc: 'Dusty surface, grip for the spinners. Sweep and use your feet; bowl spin into a trap field.' },
+    { type: 'Two-paced', weather: 'Partly cloudy', parPerOver: 8.5, desc: 'Bounce varies — some balls hold up. Cutters and cross-seam are gold; time it, do not force it.' },
+    { type: 'Hard and bouncy', weather: 'Clear skies', parPerOver: 9.5, desc: 'Carry and bounce for the quicks. Pull and cut score; the bouncer is a real weapon.' }
+  ];
+  function fallbackPitch() {
+    var p = FALLBACK_PITCHES[Math.floor(Math.random() * FALLBACK_PITCHES.length)];
+    return { type: p.type, label: p.type, weather: p.weather, parPerOver: p.parPerOver, desc: p.desc };
+  }
+  function emptyCardInnings(team) {
+    return { team: team, batting: [], bowling: [], fow: [], total: 0, wickets: 0, balls: 0 };
+  }
+  function ensureV5Local() {
+    if (!match) return;
+    if (typeof GCC.ensureV5 === 'function') { try { GCC.ensureV5(match); } catch (e) {} }
+    normalizeMatchData();
+    if (!match.pitch || typeof match.pitch !== 'object') {
+      match.pitch = (typeof GCC.generatePitch === 'function')
+        ? (function () { try { return GCC.generatePitch(); } catch (e) { return fallbackPitch(); } })()
+        : fallbackPitch();
+    }
+    if (!Array.isArray(match.players) || match.players.length !== 2 ||
+        !Array.isArray(match.players[0]) || !match.players[0].length) {
+      match.players = [fallbackPlayers(0), fallbackPlayers(1)];
+    }
+    if (typeof match.strikerIdx !== 'number') match.strikerIdx = 0;
+    if (typeof match.nonStrikerIdx !== 'number') match.nonStrikerIdx = 1;
+    if (typeof match.bowlerIdx !== 'number') match.bowlerIdx = defaultBowlerIdx();
+    if (!match.card || typeof match.card !== 'object') {
+      match.card = { innings: [emptyCardInnings(match.batting), emptyCardInnings(GCC.bowlingIndex(match))] };
+    }
+    if (!match.toss || typeof match.toss !== 'object') match.toss = { caller: match.mode === 'online' ? 1 : 0, call: null, result: null, winner: null, choice: null };
+  }
+  function defaultBowlerIdx() {
+    if (!match || !match.players) return 10;
+    var xi = match.players[GCC.bowlingIndex(match)] || [];
+    var best = Math.min(10, xi.length - 1), bestRating = -1;
+    xi.forEach(function (pl, i) {
+      if (pl && typeof pl.bowl === 'number' && pl.bowl > bestRating) { bestRating = pl.bowl; best = i; }
+    });
+    return best;
+  }
+  function playerAt(teamIdx, idx) {
+    if (!match || !match.players || !match.players[teamIdx]) return null;
+    return match.players[teamIdx][idx] || null;
+  }
+  function strikerPlayer() { return playerAt(match.batting, match.strikerIdx || 0); }
+  function nonStrikerPlayer() { return playerAt(match.batting, match.nonStrikerIdx == null ? 1 : match.nonStrikerIdx); }
+  function bowlerPlayer() { return playerAt(GCC.bowlingIndex(match), match.bowlerIdx == null ? 10 : match.bowlerIdx); }
+
+  /* Scorecard adapter: read state.card in whatever shape state.js
+     uses; fall back to players + totals. Returns innings list with
+     {team, batting:[{name,runs,balls,fours,sixes,out,dismissal}],
+      bowling:[{name,balls,runs,wickets}], fow:[...], total, wickets, balls} */
+  function dismissalText(how) {
+    return { bowled: 'bowled', caught: 'caught', lbw: 'lbw', runout: 'run out',
+      stumped: 'stumped', hitwicket: 'hit wicket' }[how] || how;
+  }
+  function cardInningsList() {
+    var out = [];
+    if (!match) return out;
+    var card = match.card || {};
+    var raw = Array.isArray(card.innings) ? card.innings
+      : Array.isArray(card) ? card : null;
+    if (raw) {
+      raw.forEach(function (inn, i) {
+        if (!inn || typeof inn !== 'object') return;
+        var battingRaw = inn.batting || inn.batters || inn.bat || [];
+        var bowlingRaw = inn.bowling || inn.bowlers || inn.bowl || [];
+        // state.js card: batting/bowling are objects keyed by player idx.
+        function keyedList(raw) {
+          if (Array.isArray(raw)) return raw;
+          return Object.keys(raw || {}).sort(function (a, b) { return a - b; })
+            .map(function (k) { var e = {}; var src = raw[k] || {}; for (var key in src) e[key] = src[key]; e.idx = Number(k); return e; });
+        }
+        battingRaw = keyedList(battingRaw);
+        bowlingRaw = keyedList(bowlingRaw);
+        var team = typeof inn.team === 'number' ? inn.team
+          : i === 0 && match.firstInnings ? match.firstInnings.team
+          : i === 0 ? match.batting : GCC.bowlingIndex(match);
+        var batting = (Array.isArray(battingRaw) ? battingRaw : []).map(function (b) {
+          if (!b) return null;
+          return {
+            name: b.name || (playerAt(team, b.idx != null ? b.idx : b.playerIdx) || {}).name || 'Batter',
+            runs: b.runs || 0, balls: b.balls || 0,
+            fours: b.fours || b['4s'] || 0, sixes: b.sixes || b['6s'] || 0,
+            out: !!(b.out || b.dismissal || b.howOut || b.how),
+            dismissal: b.dismissal || b.howOut || b.outText || (b.how ? dismissalText(b.how) : '')
+          };
+        }).filter(Boolean);
+        var bowling = (Array.isArray(bowlingRaw) ? bowlingRaw : []).map(function (b) {
+          if (!b) return null;
+          return {
+            name: b.name || (playerAt(team === 0 ? 1 : 0, b.idx != null ? b.idx : b.playerIdx) || {}).name || 'Bowler',
+            balls: typeof b.balls === 'number' ? b.balls : Math.round((b.overs || 0) * 6),
+            runs: b.runs || b.runsConceded || 0, wickets: b.wickets || 0
+          };
+        }).filter(Boolean);
+        var fowRaw = inn.fow || inn.fallOfWickets || inn.fall_of_wickets || [];
+        var fow = (Array.isArray(fowRaw) ? fowRaw : []).map(function (f) {
+          if (!f) return null;
+          if (typeof f === 'string') return { text: f };
+          return {
+            score: f.score != null ? f.score : f.runs, wkt: f.wkt || f.wicket || f.wickets,
+            player: typeof f.player === 'number'
+              ? ((playerAt(team, f.player) || {}).name || '') : (f.player || f.name || ''),
+            over: f.over != null ? f.over : f.overs
+          };
+        }).filter(Boolean);
+        if (i === match.innings - 1 && !batting.length) {
+          [strikerPlayer(), nonStrikerPlayer()].forEach(function (pl) {
+            if (pl) batting.push({ name: pl.name, runs: 0, balls: 0, fours: 0, sixes: 0, out: false, dismissal: '' });
+          });
+        }
+        if (i === match.innings - 1 && !bowling.length && bowlerPlayer()) {
+          bowling.push({ name: bowlerPlayer().name, balls: 0, runs: 0, wickets: 0 });
+        }
+        var hasData = batting.length || bowling.length || inn.total || inn.runs || (inn.extras && inn.extras.total);
+        if (!hasData && i > 0 && match.innings === 1) return;
+        out.push({
+          team: team, batting: batting, bowling: bowling, fow: fow,
+          extras: inn.extras || null,
+          total: inn.total != null ? inn.total : inn.runs != null ? inn.runs
+            : i === match.innings - 1 ? match.runs
+            : i === 0 && match.firstInnings ? match.firstInnings.runs
+            : batting.reduce(function (a, b) { return a + b.runs; }, 0) +
+              (inn.extras ? inn.extras.total || 0 : 0),
+          wickets: inn.wickets != null ? inn.wickets
+            : i === match.innings - 1 ? match.wickets
+            : i === 0 && match.firstInnings ? match.firstInnings.wickets
+            : batting.filter(function (b) { return b.out; }).length,
+          balls: inn.balls != null ? inn.balls
+            : i === match.innings - 1 ? match.balls
+            : i === 0 && match.firstInnings ? match.firstInnings.balls
+            : bowling.reduce(function (a, b) { return a + b.balls; }, 0)
+        });
+      });
+    }
+    if (!out.length) {
+      // No usable card yet: show the current pair + bowler.
+      var inn = emptyCardInnings(match.batting);
+      inn.total = match.runs; inn.wickets = match.wickets; inn.balls = match.balls;
+      [strikerPlayer(), nonStrikerPlayer()].forEach(function (pl) {
+        if (pl) inn.batting.push({ name: pl.name, runs: 0, balls: 0, fours: 0, sixes: 0, out: false, dismissal: '' });
+      });
+      var bp = bowlerPlayer();
+      if (bp) inn.bowling.push({ name: bp.name, balls: 0, runs: 0, wickets: 0 });
+      out.push(inn);
+    }
+    return out;
+  }
+  function battingFiguresFor(name) {
+    var list = cardInningsList();
+    var inn = list[match.innings - 1] || list[list.length - 1];
+    if (!inn) return null;
+    for (var i = 0; i < inn.batting.length; i++) if (inn.batting[i].name === name) return inn.batting[i];
+    return null;
+  }
+  function bowlingFiguresFor(name) {
+    var list = cardInningsList();
+    var inn = list[match.innings - 1] || list[list.length - 1];
+    if (!inn) return null;
+    for (var i = 0; i < inn.bowling.length; i++) if (inn.bowling[i].name === name) return inn.bowling[i];
+    return null;
+  }
+  /* Local card/striker tracking — only when state.js has no ensureV5
+     (i.e. it is not maintaining card/indices itself). */
+  function trackOutcomeLocally(outcome) {
+    if (typeof GCC.ensureV5 === 'function' || !match) return;
+    ensureV5Local();
+    var innIdx = match.innings - 1;
+    if (!match.card.innings[innIdx]) match.card.innings[innIdx] = emptyCardInnings(match.batting);
+    var inn = match.card.innings[innIdx];
+    inn.team = match.batting;
+    function batEntry(idx) {
+      var pl = playerAt(match.batting, idx);
+      var name = pl ? pl.name : 'Batter ' + (idx + 1);
+      for (var i = 0; i < inn.batting.length; i++) if (inn.batting[i].name === name) return inn.batting[i];
+      var e = { name: name, runs: 0, balls: 0, fours: 0, sixes: 0, out: false, dismissal: '' };
+      inn.batting.push(e);
+      return e;
+    }
+    function bowlEntry() {
+      var pl = bowlerPlayer();
+      var name = pl ? pl.name : 'Bowler';
+      for (var i = 0; i < inn.bowling.length; i++) if (inn.bowling[i].name === name) return inn.bowling[i];
+      var e = { name: name, balls: 0, runs: 0, wickets: 0 };
+      inn.bowling.push(e);
+      return e;
+    }
+    var striker = batEntry(match.strikerIdx || 0);
+    batEntry(match.nonStrikerIdx == null ? 1 : match.nonStrikerIdx);
+    var bowler = bowlEntry();
+    var batRuns = outcome.extra ? 0 : outcome.runs;
+    if (outcome.extra !== 'wide') striker.balls += 1;
+    striker.runs += batRuns;
+    if (batRuns === 4) striker.fours += 1;
+    if (batRuns === 6) striker.sixes += 1;
+    if (outcome.legal) bowler.balls += 1;
+    bowler.runs += outcome.runs;
+    if (outcome.wicket && outcome.dismissal !== 'runout') bowler.wickets += 1;
+    if (outcome.wicket) {
+      striker.out = true;
+      striker.dismissal = outcome.dismissal === 'bowled' ? 'b ' + bowler.name
+        : outcome.dismissal === 'caught' ? 'c & b ' + bowler.name
+        : outcome.dismissal === 'runout' ? 'run out'
+        : outcome.dismissal === 'lbw' ? 'lbw b ' + bowler.name : 'out';
+      inn.fow.push({
+        score: match.runs, wkt: match.wickets, player: striker.name,
+        over: GCC.oversText(match.balls)
+      });
+    }
+    inn.total = match.runs; inn.wickets = match.wickets; inn.balls = match.balls;
+    // Strike rotation + new batter + bowler rotation.
+    var crossed = outcome.runs % 2 === 1;
+    if (crossed) {
+      var tmp = match.strikerIdx; match.strikerIdx = match.nonStrikerIdx; match.nonStrikerIdx = tmp;
+    }
+    if (outcome.wicket && match.wickets < match.wicketsLimit) {
+      var used = Math.max(match.strikerIdx || 0, match.nonStrikerIdx || 0);
+      // New batter replaces the dismissed striker (after any crossing).
+      match.strikerIdx = Math.min(10, used + 1);
+      batEntry(match.strikerIdx);
+    }
+    if (outcome.legal && match.balls % 6 === 0 && match.balls > 0 && match.phase === 'playing') {
+      var t2 = match.strikerIdx; match.strikerIdx = match.nonStrikerIdx; match.nonStrikerIdx = t2;
+      var xi = match.players[GCC.bowlingIndex(match)] || [];
+      var next = match.bowlerIdx, guard = 0;
+      do { next = (next + 1) % Math.max(1, xi.length); guard++; }
+      while (guard < 12 && xi[next] && typeof xi[next].bowl === 'number' && xi[next].bowl < 55);
+      match.bowlerIdx = next;
+    }
+  }
+  function commentaryText(outcome) {
+    if (typeof GCC.commentaryFor === 'function') {
+      try {
+        var c = GCC.commentaryFor(outcome, match);
+        if (typeof c === 'string' && c) return c;
+        if (c && typeof c.text === 'string' && c.text) return c.text;
+      } catch (e) {}
+    }
+    return outcome.commentary || '';
+  }
+
   var keysDown = {};
   var timers = [];
   function setTimer(fn, ms) {
@@ -222,7 +562,7 @@
   /* ---------------- Generic UI helpers ---------------- */
   function showPanel(panel) {
     PANELS.forEach(function (p) { p.classList.toggle('hidden', p !== panel); });
-    scene.menuMode = (panel === els.menu || panel === els.setup);
+    scene.menuMode = (panel === els.menu || panel === els.setup || panel === els.tossPanel || panel === els.pitchPanel || panel === els.orderPanel);
   }
   function showControls(bar) {
     CONTROL_BARS.forEach(function (b) { b.classList.toggle('hidden', b !== bar); });
@@ -230,8 +570,14 @@
   }
   function updateReserve() {
     var visible = CONTROL_BARS.filter(function (b) { return !b.classList.contains('hidden'); })[0];
-    scene.reserveBottom = visible ? visible.offsetHeight + 22 : 0;
-    els.commentary.style.bottom = (scene.reserveBottom + 12) + 'px';
+    scene.reserveBottom = 64; // bottom score strip
+    els.commentary.style.bottom = '';
+    var live = !!(match && match.phase === 'playing');
+    if (els.fieldDiagramWrap) els.fieldDiagramWrap.classList.toggle('hidden', !live);
+    if (els.rotateHint) {
+      var portrait = window.innerHeight > window.innerWidth;
+      els.rotateHint.classList.toggle('hidden', !(live && portrait && !rotateHintDismissed));
+    }
   }
   var toastTimer = null;
   function toast(msg, info) {
@@ -242,9 +588,10 @@
     toastTimer = setTimeout(function () { els.toast.classList.add('hidden'); }, 4200);
   }
   var bannerTimer = null;
-  function showBanner(text, cls) {
+  function showBanner(text, cls, sub) {
     if (!text) return;
     els.bannerText.textContent = text;
+    if (els.bannerSub) els.bannerSub.textContent = sub || '';
     els.bannerText.className = cls || '';
     els.banner.classList.remove('hidden');
     // Restart the pop animation.
@@ -265,12 +612,33 @@
     clearTimeout(timingTimer);
     timingTimer = setTimeout(function () { els.timingFeedback.classList.add('hidden'); }, 1500);
   }
+  var commentaryHistory = [];
   function setCommentary(text) {
     if (!text) { els.commentary.classList.add('hidden'); return; }
-    els.commentary.textContent = text;
+    if (commentaryHistory[commentaryHistory.length - 1] !== text) {
+      commentaryHistory.push(text);
+      if (commentaryHistory.length > 4) commentaryHistory.shift();
+    }
+    if (els.commentaryLatest) {
+      els.commentaryLatest.textContent = text;
+      els.commentaryHistory.textContent = commentaryHistory.slice(0, -1).join('  ·  ');
+    } else els.commentary.textContent = text;
     els.commentary.classList.remove('hidden');
     updateReserve();
   }
+  var timingStripTimer = null;
+  function showTimingStrip(timingMs, label) {
+    if (!els.timingStrip) return;
+    var t = typeof timingMs === 'number' ? GCC.clamp(timingMs, -420, 420) : 0;
+    var pct = 50 + (t / 420) * 50;
+    els.timingMarker.style.left = pct + '%';
+    els.timingStripLabel.textContent = label ||
+      (Math.abs(t) <= 45 ? 'PERFECT' : t < 0 ? 'EARLY ' + Math.abs(Math.round(t)) + 'ms' : 'LATE ' + Math.round(t) + 'ms');
+    els.timingStrip.classList.remove('hidden');
+    clearTimeout(timingStripTimer);
+    timingStripTimer = setTimeout(function () { els.timingStrip.classList.add('hidden'); }, 2600);
+  }
+  var rotateHintDismissed = false;
   var confirmCallback = null;
   function askConfirm(title, text, cb) {
     els.confirmTitle.textContent = title;
@@ -330,8 +698,8 @@
       GCC.SHOT_COMBOS.forEach(function (c) {
         var tr = document.createElement('tr');
         var touch = c.touch
-          .replace(/FRONT\s*\+\s*(swipe\s*)?/, 'FRONT chip + swipe ')
-          .replace(/BACK\s*\+\s*(swipe\s*)?/, 'BACK chip + swipe ');
+          .replace(/FRONT\s*\+\s*(swipe\s*)?/, 'Joystick ▲ FRONT + swipe ')
+          .replace(/BACK\s*\+\s*(swipe\s*)?/, 'Joystick ▼ BACK + swipe ');
         [c.name, c.keys, touch, c.best].forEach(function (text, i) {
           var td = document.createElement('td');
           if (i === 1 || i === 2) td.className = 'keys';
@@ -341,10 +709,12 @@
         shotsBody.appendChild(tr);
       });
       var extra = [
-        ['Defensive block', 'Hold E (+ arrow)', 'Press & hold / short swipe ↓', 'Good length / yorker you must survive'],
-        ['Leave', 'L', 'Tap', 'Wide balls outside off stump'],
-        ['Loft (modifier)', 'Hold Shift + shot', 'Fast, long swipe', 'Full balls / spin in the slot — six or out!'],
-        ['Move in crease', 'Hold A / D', 'Slow drag ◀ ▶ before release', 'Across to flick/sweep · back away to cut/drive'],
+        ['Defence mode', 'E select · double-tap/hold E = block', 'Tap Defence, swipe any way · double-tap/hold Defence = instant block', 'Good length / yorker you must survive'],
+        ['Stroke mode', 'Space straight · arrows', 'Tap Stroke, swipe direction', 'Placement along the ground'],
+        ['Loft mode', 'Shift select + arrow', 'Tap Loft, swipe direction', 'Full balls / spin in the slot — six or out!'],
+        ['Leave', 'L', 'Tap on the pitch', 'Wide balls outside off stump'],
+        ['Move in crease', 'Hold A / D', 'Joystick ◀ ▶ (or drag before release)', 'Across to flick/sweep · back away to cut/drive'],
+        ['Footwork', 'Hold W front / S back', 'Joystick ▲ FRONT / ▼ BACK', 'Front to full, back to short'],
         ['Run / stay', 'R / T', 'RUN/STAY chips or swipe ↑', 'Push for the extra run — or be run out!'],
         ['Fielding', 'Arrows/WASD + Space throw · V dive', 'Drag to chase · tap THROW · DIVE chip', 'Cut off the run, hit the stumps']
       ];
@@ -357,6 +727,18 @@
           tr.appendChild(td);
         });
         shotsBody.appendChild(tr);
+      });
+    }
+    var varBody = document.querySelector('#guide-variations tbody');
+    if (varBody && !varBody.children.length) {
+      variationsList().forEach(function (v) {
+        var tr = document.createElement('tr');
+        [v.name, v.kind === 'spin' ? 'Spin' : 'Pace', v.desc || ''].forEach(function (text) {
+          var td = document.createElement('td');
+          td.textContent = text;
+          tr.appendChild(td);
+        });
+        varBody.appendChild(tr);
       });
     }
     var fieldsBody = document.querySelector('#guide-fields tbody');
@@ -484,7 +866,14 @@
   bindSegmented('online-role', 'role', function (role) { setup.onlineRole = role; refreshSetupUI(); });
   bindSegmented('overs-preset', 'overs', function (v) {
     els.customOversRow.classList.toggle('hidden', v !== 'custom');
-    if (v !== 'custom') setup.overs = parseInt(v, 10);
+    els.customWicketsRow.classList.toggle('hidden', v !== 'custom' &&
+      $('wickets-preset').querySelector('.seg.active') &&
+      $('wickets-preset').querySelector('.seg.active').dataset.wickets !== 'custom');
+    if (v !== 'custom') {
+      setup.overs = parseInt(v, 10);
+      var fmt = formatsList().filter(function (f) { return f.overs === setup.overs; })[0];
+      if (fmt) { setup.wickets = fmt.wickets; setSegmented('wickets-preset', 'wickets', fmt.wickets); }
+    }
   });
   bindSegmented('wickets-preset', 'wickets', function (v) {
     els.customWicketsRow.classList.toggle('hidden', v !== 'custom');
@@ -552,10 +941,20 @@
     if (!match) return;
     scene.battingTeam = teamOf(match.batting);
     scene.bowlingTeam = teamOf(GCC.bowlingIndex(match));
+    // V5: pitch surface + player identity for scene/render.
+    scene.pitch = match.pitch || null;
+    scene.players = match.players || null;
+    scene.batting = match.batting;
+    scene.strikerIdx = match.strikerIdx;
+    scene.nonStrikerIdx = match.nonStrikerIdx;
+    scene.bowlerIdx = match.bowlerIdx;
+    scene.phase2 = match.phase;
+    if (match.phase === 'result' && match.result) scene.result = match.result;
   }
 
   function updateHUD() {
     if (!match) { els.hud.classList.add('hidden'); return; }
+    syncSceneTeams();
     els.hud.classList.remove('hidden');
     var batTeam = teamOf(match.batting);
     els.hudBatTeam.textContent = batTeam.code + ' · ' + playerLabel(match.batting);
@@ -579,6 +978,25 @@
       } else els.hudRrr.textContent = '';
     }
     if (els.btnWagon) els.btnWagon.classList.remove('hidden');
+    ensureV5Local();
+    var sp = strikerPlayer(), nsp = nonStrikerPlayer(), bp = bowlerPlayer();
+    function figText(pl, isBowler) {
+      if (!pl) return '';
+      if (isBowler) {
+        var bf = bowlingFiguresFor(pl.name);
+        return '🎯 ' + pl.name + (bf ? ' ' + GCC.oversText(bf.balls) + '-' + bf.runs + '-' + bf.wickets : '');
+      }
+      var f = battingFiguresFor(pl.name);
+      return pl.name + (f ? ' ' + f.runs + ' (' + f.balls + ')' : '');
+    }
+    if (els.hudStriker) els.hudStriker.textContent = sp ? figText(sp, false) + ' *' : '';
+    if (els.hudNonStriker) els.hudNonStriker.textContent = nsp ? figText(nsp, false) : '';
+    if (els.hudBowler) els.hudBowler.textContent = bp ? figText(bp, true) : '';
+    if (els.hudTarget) {
+      els.hudTarget.textContent = match.innings === 2 && match.target != null
+        ? 'Target ' + match.target : match.pitch ? 'Par ' + match.pitch.parPerOver + '/ov' : '';
+    }
+    if (els.btnScorecard) els.btnScorecard.classList.remove('hidden');
     scene.scoreText = batTeam.code + ' ' + match.runs + '/' + match.wickets;
     scene.scoreSub = match.innings === 2 && match.target != null
       ? 'Need ' + GCC.runsNeeded(match) + ' off ' + GCC.ballsLeft(match)
@@ -688,6 +1106,97 @@
     els.panelWagon.classList.add('hidden');
   });
 
+  /* ---------------- Scorecard overlay ---------------- */
+  function renderScorecardInto(container) {
+    if (!container || !match) return;
+    ensureV5Local();
+    container.innerHTML = '';
+    var list = cardInningsList();
+    if (!list.length) {
+      container.innerHTML = '<p class="scorecard-empty">No scorecard yet — play a ball first.</p>';
+      return;
+    }
+    list.forEach(function (inn) {
+      var wrap = document.createElement('div');
+      wrap.className = 'scorecard-innings';
+      var h = document.createElement('h3');
+      h.textContent = teamOf(inn.team).name + ' — ' + inn.total + '/' + inn.wickets +
+        ' (' + GCC.oversText(inn.balls) + ' ov)';
+      wrap.appendChild(h);
+      function table(headers, rows) {
+        var t = document.createElement('table');
+        t.className = 'scorecard-table';
+        var thead = document.createElement('thead');
+        var htr = document.createElement('tr');
+        headers.forEach(function (hd, i) {
+          var th = document.createElement('th');
+          th.textContent = hd;
+          if (i > 0) th.className = 'num';
+          htr.appendChild(th);
+        });
+        thead.appendChild(htr); t.appendChild(thead);
+        var tbody = document.createElement('tbody');
+        rows.forEach(function (r) {
+          var tr = document.createElement('tr');
+          if (r.notout) tr.className = 'notout';
+          r.cells.forEach(function (c, i) {
+            var td = document.createElement('td');
+            td.textContent = c;
+            if (i > 0) td.className = 'num';
+            tr.appendChild(td);
+          });
+          tbody.appendChild(tr);
+        });
+        t.appendChild(tbody);
+        return t;
+      }
+      if (inn.batting.length) {
+        wrap.appendChild(table(['Batter', 'R', 'B', '4s', '6s'], inn.batting.map(function (b) {
+          return {
+            notout: !b.out,
+            cells: [b.name + (b.out ? (b.dismissal ? '  ' + b.dismissal : '  out') : '  not out'),
+              String(b.runs), String(b.balls), String(b.fours), String(b.sixes)]
+          };
+        })));
+      }
+      if (inn.bowling.length) {
+        wrap.appendChild(table(['Bowler', 'O', 'R', 'W'], inn.bowling.map(function (b) {
+          return { cells: [b.name, GCC.oversText(b.balls), String(b.runs), String(b.wickets)] };
+        })));
+      }
+      if (inn.extras && inn.extras.total) {
+        var ex = document.createElement('p');
+        ex.className = 'scorecard-fow';
+        ex.textContent = 'Extras: ' + inn.extras.total +
+          ' (wides ' + (inn.extras.wides || 0) + ', no-balls ' + (inn.extras.noballs || 0) + ')';
+        wrap.appendChild(ex);
+      }
+      if (inn.fow.length) {
+        var fow = document.createElement('p');
+        fow.className = 'scorecard-fow';
+        fow.textContent = 'Fall of wickets: ' + inn.fow.map(function (f) {
+          return f.text || ((f.wkt || '?') + '-' + (f.score != null ? f.score : '?') +
+            ' (' + (f.player || '') + (f.over != null ? ', ' + f.over + ' ov' : '') + ')');
+        }).join(' · ');
+        wrap.appendChild(fow);
+      }
+      container.appendChild(wrap);
+    });
+  }
+  if (els.btnScorecard) els.btnScorecard.addEventListener('click', function () {
+    GCC.audio.unlock(); GCC.audio.click();
+    renderScorecardInto(els.scorecardBody);
+    els.scorecardPanel.classList.remove('hidden');
+  });
+  if (els.btnScorecardClose) els.btnScorecardClose.addEventListener('click', function () {
+    GCC.audio.click();
+    els.scorecardPanel.classList.add('hidden');
+  });
+  if (els.btnRotateDismiss) els.btnRotateDismiss.addEventListener('click', function () {
+    rotateHintDismissed = true;
+    els.rotateHint.classList.add('hidden');
+  });
+
   function beginMatch() {
     clearTimers();
     normalizeMatchData();
@@ -696,14 +1205,408 @@
     intentionalLeave = false;
     reconnectAttempts = 0;
     els.btnLeave.classList.remove('hidden');
+    ensureV5Local();
     syncSceneTeams();
     updateHUD();
     saveMatch();
+    if (match.phase === 'toss') { showToss(); return; }
+    if (match.phase === 'pitch') { showPitch(); return; }
+    if (match.phase === 'order') { showOrder(); return; }
     if (match.phase === 'break') { showBreak(); return; }
     if (match.phase === 'result') { showResult(); return; }
+    match.phase = 'playing';
     showPanel(null);
     nextBall();
   }
+
+
+  /* ================= V5 flow: toss -> pitch -> order -> match ================= */
+  var flowTimeout = null;
+  var orderReadyMine = false;
+  function clearFlowTimeout() { if (flowTimeout) { clearTimeout(flowTimeout); flowTimeout = null; } }
+  function tossCaller() { return match.mode === 'online' ? 1 : 0; }
+  function tossStage() {
+    var t = match.toss || {};
+    if (t.choice) return 'done';
+    if (typeof t.winner === 'number') return 'choice';
+    return 'call';
+  }
+  function iCanCallToss() {
+    if (match.mode === 'online') return match.role === 'guest';
+    return true; // computer: you call; local: Player 1 calls
+  }
+  function iCanChooseToss() {
+    var winner = match.toss && match.toss.winner;
+    if (typeof winner !== 'number') return false;
+    if (match.mode === 'online') return winner === match.myIndex;
+    if (match.mode === 'computer') return winner === 0;
+    return true; // local: winner chooses (pass prompt first if P2)
+  }
+  function applyTossLocal(call) {
+    ensureV5Local();
+    var caller = tossCaller();
+    var coin = Math.random() < 0.5 ? 'heads' : 'tails';
+    var winner = null;
+    if (typeof GCC.applyToss === 'function') {
+      try {
+        match.toss = match.toss || {};
+        match.toss.caller = caller;
+        GCC.applyToss(match, call, coin);
+        if (match.toss && (match.toss.winner === 0 || match.toss.winner === 1)) winner = match.toss.winner;
+      } catch (e) { winner = null; }
+    }
+    if (winner === null) winner = coin === call ? caller : 1 - caller;
+    match.toss = match.toss || {};
+    match.toss.caller = caller;
+    match.toss.call = call;
+    match.toss.coin = coin;
+    match.toss.result = coin;
+    match.toss.winner = winner;
+    match.toss.stage = 'choice';
+    match.phase = 'toss';
+    saveMatch();
+    return winner;
+  }
+  function chooseTossLocal(choice) {
+    ensureV5Local();
+    var winner = match.toss.winner;
+    if (typeof GCC.chooseToss === 'function') {
+      try { GCC.chooseToss(match, choice); } catch (e) {}
+    }
+    match.batting = choice === 'bat' ? winner : 1 - winner;
+    match.toss.choice = choice;
+    match.toss.stage = 'done';
+    match.phase = 'pitch';
+    match.strikerIdx = 0; match.nonStrikerIdx = 1;
+    match.bowlerIdx = defaultBowlerIdx();
+    if (match.fieldByTeam) match.fieldPreset = match.fieldByTeam[GCC.bowlingIndex(match)];
+    scene.fieldPreset = match.fieldPreset || 'balanced';
+    syncSceneTeams();
+    saveMatch();
+  }
+  function aiTossChoiceLocal() {
+    if (typeof GCC.aiTossChoice === 'function') {
+      try {
+        var c = GCC.aiTossChoice(match);
+        if (c === 'bat' || c === 'bowl') return c;
+        if (c && (c.choice === 'bat' || c.choice === 'bowl')) return c.choice;
+      } catch (e) {}
+    }
+    var type = match.pitch && match.pitch.type ? String(match.pitch.type).toLowerCase() : '';
+    if (type.indexOf('green') >= 0 || type.indexOf('seam') >= 0) return 'bowl';
+    return Math.random() < 0.78 ? 'bat' : 'bowl';
+  }
+  function showToss() {
+    clearFlowTimeout();
+    ensureV5Local();
+    showControls(null);
+    showPanel(els.tossPanel);
+    updateHUD();
+    renderToss(false);
+    // Online host timeouts: never stall on a silent guest.
+    if (match.mode === 'online' && match.role === 'host') {
+      if (tossStage() === 'call') {
+        flowTimeout = setTimeout(function () {
+          if (match && match.phase === 'toss' && tossStage() === 'call') hostResolveTossCall('heads');
+        }, 20000);
+      } else if (tossStage() === 'choice' && match.toss.winner === 1) {
+        flowTimeout = setTimeout(function () {
+          if (match && match.phase === 'toss' && tossStage() === 'choice') hostResolveTossChoice('bat');
+        }, 20000);
+      }
+    }
+  }
+  function renderToss(animate) {
+    var t = match.toss || {};
+    var stage = tossStage();
+    els.tossCoin.classList.toggle('show-tails', t.coin === 'tails' || t.result === 'tails');
+    if (animate) {
+      els.tossCoin.classList.remove('flipping');
+      void els.tossCoin.offsetWidth;
+      els.tossCoin.classList.add('flipping');
+    }
+    els.tossCallRow.classList.toggle('hidden', stage !== 'call' || !iCanCallToss());
+    els.tossChoiceRow.classList.add('hidden');
+    if (stage === 'call') {
+      var caller = tossCaller();
+      els.tossText.textContent = match.mode === 'online'
+        ? (iCanCallToss() ? 'You call it — heads or tails?' : 'Your opponent is calling…')
+        : match.mode === 'local'
+          ? 'Player 1 (' + teamOf(0).name + ') — call heads or tails.'
+          : 'You call it — heads or tails?';
+      els.tossStatus.textContent = teamOf(caller).name + ' to call · ' +
+        teamOf(0).name + ' vs ' + teamOf(1).name + ' · ' + match.oversLimit + ' overs';
+    } else if (stage === 'choice') {
+      var winner = t.winner;
+      els.tossText.textContent = '🪙 It\'s ' + (t.coin || t.result || '') + '! ' +
+        teamOf(winner).name + ' win the toss.';
+      els.tossStatus.textContent = match.mode === 'computer' && winner !== 0
+        ? 'Computer is deciding…'
+        : iCanChooseToss() ? playerLabel(winner) + ' — bat or bowl first?'
+        : 'Waiting for ' + playerLabel(winner) + ' to choose…';
+      if (iCanChooseToss() && !(match.mode === 'computer' && winner !== 0)) {
+        els.tossChoiceRow.classList.remove('hidden');
+      }
+    }
+  }
+  function afterTossFlip() {
+    renderToss(true);
+    GCC.audio.whistle();
+    var winner = match.toss.winner;
+    setTimer(function () {
+      if (!match || match.phase !== 'toss') return;
+      if (match.mode === 'computer' && winner !== 0) {
+        var choice = aiTossChoiceLocal();
+        els.tossStatus.textContent = 'Computer chooses to ' + choice + ' first.';
+        setTimer(function () {
+          if (!match || match.phase !== 'toss') return;
+          chooseTossLocal(choice);
+          showPitch();
+        }, 800);
+        return;
+      }
+      if (match.mode === 'local' && winner === 1 && !match.toss.passed) {
+        els.passTitle.textContent = 'Pass to Player 2';
+        els.passText.textContent = teamOf(1).name + ' won the toss — Player 2, choose bat or bowl. Player 1, no peeking!';
+        showPanel(els.pass);
+        passCallback = function () {
+          match.toss.passed = true; saveMatch();
+          showPanel(els.tossPanel); renderToss(false);
+        };
+        return;
+      }
+      renderToss(false);
+      if (match.mode === 'online' && match.role === 'host') showTossTimeoutsOnly();
+    }, 950);
+  }
+  function showTossTimeoutsOnly() {
+    clearFlowTimeout();
+    if (match.mode === 'online' && match.role === 'host' &&
+        tossStage() === 'choice' && match.toss.winner === 1) {
+      flowTimeout = setTimeout(function () {
+        if (match && match.phase === 'toss' && tossStage() === 'choice') hostResolveTossChoice('bat');
+      }, 20000);
+    }
+  }
+  function hostResolveTossCall(call) {
+    clearFlowTimeout();
+    applyTossLocal(call === 'tails' ? 'tails' : 'heads');
+    GCC.net.send({ type: 'toss_result', state: guestCopy(match) });
+    afterTossFlip();
+  }
+  function hostResolveTossChoice(choice) {
+    clearFlowTimeout();
+    chooseTossLocal(choice === 'bowl' ? 'bowl' : 'bat');
+    GCC.net.send({ type: 'phase_sync', state: guestCopy(match) });
+    showPitch();
+  }
+  function onTossCall(call) {
+    GCC.audio.unlock(); GCC.audio.click();
+    if (!match || match.phase !== 'toss' || tossStage() !== 'call' || !iCanCallToss()) return;
+    if (match.mode === 'online') { // guest calls, host flips
+      els.tossCallRow.classList.add('hidden');
+      els.tossStatus.textContent = 'You called ' + call + ' — flipping…';
+      GCC.net.send({ type: 'toss_call', call: call });
+      return;
+    }
+    applyTossLocal(call);
+    afterTossFlip();
+  }
+  function onTossChoice(choice) {
+    GCC.audio.unlock(); GCC.audio.click();
+    if (!match || match.phase !== 'toss' || tossStage() !== 'choice' || !iCanChooseToss()) return;
+    if (match.mode === 'online' && match.role === 'guest') {
+      els.tossChoiceRow.classList.add('hidden');
+      els.tossStatus.textContent = 'You chose to ' + choice + ' first — waiting for the pitch report…';
+      GCC.net.send({ type: 'toss_choice', choice: choice });
+      return;
+    }
+    if (match.mode === 'online' && match.role === 'host') { hostResolveTossChoice(choice); return; }
+    chooseTossLocal(choice);
+    showPitch();
+  }
+  if (els.btnTossHeads) els.btnTossHeads.addEventListener('click', function () { onTossCall('heads'); });
+  if (els.btnTossTails) els.btnTossTails.addEventListener('click', function () { onTossCall('tails'); });
+  if (els.btnTossBat) els.btnTossBat.addEventListener('click', function () { onTossChoice('bat'); });
+  if (els.btnTossBowl) els.btnTossBowl.addEventListener('click', function () { onTossChoice('bowl'); });
+
+  function showPitch() {
+    clearFlowTimeout();
+    ensureV5Local();
+    showControls(null);
+    showPanel(els.pitchPanel);
+    syncSceneTeams();
+    updateHUD();
+    var pitch = match.pitch || {};
+    var par = typeof pitch.parPerOver === 'number' ? pitch.parPerOver : null;
+    els.pitchReport.innerHTML = '';
+    function card(label, value) {
+      var d = document.createElement('div');
+      d.className = 'pitch-card';
+      var l = document.createElement('div'); l.className = 'pitch-label'; l.textContent = label;
+      var v = document.createElement('div'); v.className = 'pitch-value'; v.textContent = value;
+      d.appendChild(l); d.appendChild(v);
+      els.pitchReport.appendChild(d);
+    }
+    card('Pitch', pitch.label || pitch.type || 'True surface');
+    card('Weather', pitch.weather || 'Clear');
+    card('Par score', par != null ? Math.round(par * match.oversLimit) + ' (' + par + '/over)' : '—');
+    card('Batting first', teamOf(match.batting).name);
+    var desc = document.createElement('p');
+    desc.className = 'pitch-desc';
+    desc.textContent = pitch.desc || '';
+    els.pitchReport.appendChild(desc);
+    var guestWaiting = match.mode === 'online' && match.role === 'guest';
+    els.btnPitchContinue.disabled = guestWaiting;
+    els.btnPitchContinue.textContent = guestWaiting ? 'Waiting for host…' : 'See the teams ▶';
+    els.pitchStatus.textContent = match.toss && typeof match.toss.winner === 'number'
+      ? teamOf(match.toss.winner).name + ' won the toss and chose to ' + (match.toss.choice || 'bat') + ' first.'
+      : teamOf(match.batting).name + ' bat first.';
+    if (match.mode === 'online' && match.role === 'host') {
+      flowTimeout = setTimeout(function () {
+        if (match && match.phase === 'pitch') advanceFromPitch();
+      }, 25000);
+    }
+  }
+  function advanceFromPitch() {
+    clearFlowTimeout();
+    match.phase = 'order';
+    if (!Array.isArray(match.orderReady)) match.orderReady = [false, false];
+    orderReadyMine = false;
+    saveMatch();
+    if (match.mode === 'online' && match.role === 'host') {
+      GCC.net.send({ type: 'phase_sync', state: guestCopy(match) });
+    }
+    showOrder();
+  }
+  if (els.btnPitchContinue) els.btnPitchContinue.addEventListener('click', function () {
+    GCC.audio.unlock(); GCC.audio.click();
+    if (!match || match.phase !== 'pitch') return;
+    if (match.mode === 'online' && match.role === 'guest') return;
+    advanceFromPitch();
+  });
+
+  function editableOrderTeam(teamIdx) {
+    if (match.mode === 'local') return true;
+    if (match.mode === 'computer') return teamIdx === 0;
+    return teamIdx === match.myIndex;
+  }
+  function showOrder() {
+    clearFlowTimeout();
+    ensureV5Local();
+    showControls(null);
+    showPanel(els.orderPanel);
+    updateHUD();
+    renderOrder();
+    if (match.mode === 'online' && match.role === 'host') {
+      flowTimeout = setTimeout(function () {
+        if (match && match.phase === 'order') startPlayingFromOrder();
+      }, 40000);
+    }
+  }
+  function renderOrder() {
+    els.orderTeams.innerHTML = '';
+    [0, 1].forEach(function (teamIdx) {
+      var wrap = document.createElement('div');
+      wrap.className = 'order-team';
+      var h = document.createElement('h3');
+      h.textContent = teamOf(teamIdx).name + ' (' + playerLabel(teamIdx) + ')' +
+        (teamIdx === match.batting ? ' · batting first' : ' · bowling first');
+      wrap.appendChild(h);
+      var list = document.createElement('ol');
+      list.className = 'order-list';
+      (match.players[teamIdx] || []).forEach(function (pl, i) {
+        var li = document.createElement('li');
+        li.className = 'order-row';
+        var num = document.createElement('span'); num.className = 'order-num'; num.textContent = i + 1;
+        var name = document.createElement('span'); name.className = 'order-name'; name.textContent = pl.name;
+        var meta = document.createElement('span'); meta.className = 'order-meta';
+        meta.textContent = pl.role + ' · ' + (pl.hand === 'L' ? 'LHB' : 'RHB') +
+          ' · Bat ' + pl.bat + ' · Bowl ' + pl.bowl + (pl.style && pl.style !== '—' ? ' · ' + pl.style : '');
+        li.appendChild(num); li.appendChild(name); li.appendChild(meta);
+        if (editableOrderTeam(teamIdx)) {
+          var move = document.createElement('span'); move.className = 'order-move';
+          [['▲', -1], ['▼', 1]].forEach(function (pair) {
+            var b = document.createElement('button');
+            b.textContent = pair[0];
+            b.setAttribute('aria-label', 'Move ' + pl.name + (pair[1] < 0 ? ' up' : ' down'));
+            b.disabled = (pair[1] < 0 && i === 0) || (pair[1] > 0 && i === match.players[teamIdx].length - 1);
+            b.addEventListener('click', function () { moveInOrder(teamIdx, i, pair[1]); });
+            move.appendChild(b);
+          });
+          li.appendChild(move);
+        }
+        list.appendChild(li);
+      });
+      wrap.appendChild(list);
+      els.orderTeams.appendChild(wrap);
+    });
+    var ready = Array.isArray(match.orderReady) ? match.orderReady : [false, false];
+    els.orderStatus.textContent = match.mode === 'online'
+      ? (orderReadyMine || ready[match.myIndex]
+          ? 'You are ready — waiting for your opponent…'
+          : 'Reorder your XI with ▲▼, then confirm. Both players must confirm.')
+      : match.mode === 'local'
+        ? 'Both players: reorder your XI with ▲▼ (pass the device), then confirm.'
+        : 'Reorder your XI with ▲▼, then confirm. The computer XI is shown for scouting.';
+    els.btnOrderConfirm.disabled = !!(match.mode === 'online' && (orderReadyMine || ready[match.myIndex]));
+    els.btnOrderConfirm.textContent = els.btnOrderConfirm.disabled ? 'Waiting for opponent…' : 'Confirm & play ▶';
+  }
+  function moveInOrder(teamIdx, idx, delta) {
+    if (!match || match.phase !== 'order' || !editableOrderTeam(teamIdx)) return;
+    var xi = match.players[teamIdx];
+    var j = idx + delta;
+    if (j < 0 || j >= xi.length) return;
+    var tmp = xi[idx]; xi[idx] = xi[j]; xi[j] = tmp;
+    GCC.audio.unlock(); GCC.audio.click();
+    saveMatch();
+    renderOrder();
+    if (match.mode === 'online') {
+      if (match.role === 'host') {
+        GCC.net.send({ type: 'order_sync', state: guestCopy(match) });
+      } else {
+        GCC.net.send({
+          type: 'order_update', team: teamIdx,
+          names: xi.map(function (pl) { return pl.name; })
+        });
+      }
+    }
+  }
+  function startPlayingFromOrder() {
+    clearFlowTimeout();
+    match.phase = 'playing';
+    match.strikerIdx = 0; match.nonStrikerIdx = 1; match.nextBatterIdx = 2;
+    match.bowlerIdx = defaultBowlerIdx();
+    if (match.fieldByTeam) match.fieldPreset = match.fieldByTeam[GCC.bowlingIndex(match)];
+    scene.fieldPreset = match.fieldPreset || 'balanced';
+    saveMatch();
+    if (match.mode === 'online' && match.role === 'host') {
+      GCC.net.send({ type: 'state_sync', state: guestCopy(match) });
+    }
+    showPanel(null);
+    syncSceneTeams();
+    updateHUD();
+    toast(teamOf(match.batting).name + ' to bat — play!', true);
+    nextBall();
+  }
+  if (els.btnOrderConfirm) els.btnOrderConfirm.addEventListener('click', function () {
+    GCC.audio.unlock(); GCC.audio.click();
+    if (!match || match.phase !== 'order') return;
+    if (match.mode === 'online') {
+      orderReadyMine = true;
+      if (!Array.isArray(match.orderReady)) match.orderReady = [false, false];
+      match.orderReady[match.myIndex] = true;
+      saveMatch();
+      renderOrder();
+      if (match.role === 'guest') {
+        GCC.net.send({ type: 'order_ready' });
+      } else if (match.orderReady[0] && match.orderReady[1]) {
+        startPlayingFromOrder();
+      }
+      return;
+    }
+    startPlayingFromOrder();
+  });
 
   /* ---------------- Turn flow ---------------- */
   function nextBall() {
@@ -730,10 +1633,12 @@
     cancelReplay();
     clearInteractive();
     turn.creaseX = 0; turn.remoteCreaseX = 0; turn.moveDir = 0;
+    turn.aim = { x: 0, y: 0.52 }; // fresh aim marker each ball
     scene.creaseX = 0;
     if (match.fieldByTeam) match.fieldPreset = match.fieldByTeam[GCC.bowlingIndex(match)];
     scene.fieldPreset = match.fieldPreset || 'balanced';
     scene.prevWicket = !!(match.lastOutcome && match.lastOutcome.wicket);
+    drawFieldMap();
     hideReleaseMeter();
     syncSceneTeams();
     updateHUD();
@@ -758,15 +1663,15 @@
         GCC.setFieldPreset(match, aiField);
         scene.fieldPreset = aiField;
         saveMatch();
-        showBattingControls('Computer is bowling (' + GCC.fieldPresetById(aiField).name +
-          ' field) — drag ◀ ▶ to move in the crease, then swipe to hit!');
-        setTimer(function () { startDelivery(GCC.aiDelivery(match)); }, 900);
+        showBattingControls('Computer bowling · ' + GCC.fieldPresetById(aiField).name +
+          ' field — joystick to move, pick Defence/Stroke/Loft, swipe to hit!');
+        setTimer(function () { startDelivery(aiDeliveryV5()); }, 900);
       }
     } else { // online
       if (iAmBowling()) {
         showBowlingControls();
       } else {
-        showBattingControls('Opponent is setting the field and placing the ball — drag ◀ ▶ to move in the crease, then swipe to hit!');
+        showBattingControls('Opponent setting field & variation — joystick to move, pick a mode, swipe to hit!');
       }
     }
   }
@@ -814,7 +1719,12 @@
     return (match && match.fieldPreset) || scene.fieldPreset || 'balanced';
   }
   function drawFieldMap() {
-    var c = els.fieldMap;
+    drawFieldInto(els.fieldMap);
+    drawFieldInto(els.fieldDiagram);
+    var preset0 = GCC.fieldPresetById(scene.fieldPreset || currentFieldPreset());
+    if (els.fieldDiagramLabel) els.fieldDiagramLabel.textContent = preset0.icon + ' ' + preset0.name + ' field';
+  }
+  function drawFieldInto(c) {
     if (!c || !c.getContext) return;
     var g = c.getContext('2d');
     if (!g || !g.clearRect) return;
@@ -878,14 +1788,98 @@
     });
   }
   function updateDeliveryPreview() {
-    scene.delivery = GCC.deliveryFromAim(turn.aim.x, turn.aim.y, turn.delivery.type, turn.slower);
+    scene.delivery = buildDelivery(turn.power);
     scene.delivery.field = scene.fieldPreset;
     scene.aim = { x: turn.aim.x, y: turn.aim.y };
     scene.showAimMarker = !els.controlsBowling.classList.contains('hidden');
     scene.showLandingMarker = true;
   }
+  function variationType(v) {
+    if (!v) return 'fast';
+    if (v.kind === 'spin') return 'spin';
+    if (v.id === 'yorker') return 'yorker';
+    if (v.id === 'bouncer') return 'bouncer';
+    return 'fast';
+  }
+  function variationSlower(v) {
+    return !!v && ['slower', 'off-cutter', 'leg-cutter', 'knuckle', 'slower-ball'].indexOf(v.id) >= 0;
+  }
+  function buildVariationWheel() {
+    if (!els.variationWheel || els.variationWheel.children.length) return;
+    [['pace', 'PACE'], ['spin', 'SPIN']].forEach(function (group) {
+      var row = document.createElement('div');
+      row.className = 'variation-group';
+      var label = document.createElement('span');
+      label.className = 'variation-group-label';
+      label.textContent = group[1];
+      row.appendChild(label);
+      variationsList().filter(function (v) { return (v.kind || 'pace') === group[0]; })
+        .forEach(function (v) {
+          var btn = document.createElement('button');
+          btn.className = 'variation-btn';
+          btn.dataset.variation = v.id;
+          btn.textContent = v.name;
+          btn.title = v.desc || v.name;
+          btn.addEventListener('click', function () {
+            GCC.audio.unlock(); GCC.audio.click();
+            setVariation(v.id, true);
+          });
+          row.appendChild(btn);
+        });
+      els.variationWheel.appendChild(row);
+    });
+  }
+  function setVariation(id, adjustAim) {
+    var v = variationById(id);
+    turn.variation = v.id;
+    turn.delivery.type = variationType(v);
+    turn.slower = variationSlower(v);
+    if (els.variationWheel) {
+      els.variationWheel.querySelectorAll('.variation-btn').forEach(function (b) {
+        b.classList.toggle('selected', b.dataset.variation === v.id);
+      });
+    }
+    if (els.variationDesc) {
+      els.variationDesc.textContent = v.name + ' — ' + (v.desc || '');
+    }
+    setSegmented('bowl-type', 'type', turn.delivery.type);
+    if (els.btnSlower) {
+      els.btnSlower.classList.toggle('active', turn.slower);
+      els.btnSlower.setAttribute('aria-pressed', String(turn.slower));
+    }
+    if (adjustAim) {
+      if (v.id === 'yorker') setAim(turn.aim.x, Math.min(turn.aim.y, 0.08));
+      else if (v.id === 'bouncer') setAim(turn.aim.x, Math.max(turn.aim.y, 0.88));
+      else updateDeliveryPreview();
+    } else updateDeliveryPreview();
+    return v;
+  }
+  function buildDelivery(power) {
+    var v = variationById(turn.variation);
+    var d = GCC.deliveryFromAim(turn.aim.x, turn.aim.y, variationType(v), variationSlower(v));
+    d.variation = v.id;
+    d.power = clamp01(typeof power === 'number' ? power : turn.power);
+    d.field = currentFieldPreset();
+    return d;
+  }
+  function aiDeliveryV5() {
+    var d = GCC.aiDelivery(match);
+    if (!d.variation) {
+      var pool = variationsList().filter(function (v) {
+        return variationType(v) === d.type && variationSlower(v) === !!d.slower;
+      });
+      if (!pool.length) pool = variationsList().filter(function (v) { return variationType(v) === d.type; });
+      d.variation = pool.length ? pool[Math.floor(Math.random() * pool.length)].id : 'stock';
+    }
+    if (typeof d.power !== 'number') {
+      d.power = Math.round(clamp01(0.35 + (typeof d.release === 'number' ? d.release : 0.7) * 0.55) * 100) / 100;
+    }
+    return d;
+  }
   function showBowlingControls() {
     buildFieldButtons();
+    buildVariationWheel();
+    setVariation(turn.variation, false);
     showControls(els.controlsBowling);
     els.btnBowl.textContent = 'BOWL ▶';
     els.btnBowl.classList.remove('releasing');
@@ -895,7 +1889,7 @@
     drawPitchMap(els.pitchMap);
     setCommentary(match && match.freeHit
       ? 'Free hit! The batsman can swing freely.'
-      : playerLabel(GCC.bowlingIndex(match)) + ' to bowl — place the ball, set your field.');
+      : playerLabel(GCC.bowlingIndex(match)) + ' to bowl — aim, pick a variation, set your field.');
   }
   function showBattingControls(prompt) {
     if (prompt) els.battingPrompt.textContent = prompt;
@@ -917,7 +1911,52 @@
       els.btnFootBack.classList.toggle('active', footNow === 'back');
       els.btnFootBack.setAttribute('aria-pressed', String(footNow === 'back'));
     }
+    if (els.joystickFootLabel) {
+      els.joystickFootLabel.textContent = footNow === 'front' ? 'FRONT ▲'
+        : footNow === 'back' ? 'BACK ▼' : 'AUTO';
+    }
   }
+  function setShotMode(mode, sync) {
+    turn.shotMode = validShotMode(mode);
+    if (els.modeBtns) els.modeBtns.forEach(function (b) {
+      var on = b.dataset.shotMode === turn.shotMode;
+      b.classList.toggle('selected', on);
+      b.setAttribute('aria-pressed', String(on));
+    });
+    if (sync && match && match.mode === 'online' && humanBatting()) {
+      GCC.net.send({ type: 'crease', creaseX: Math.round(turn.creaseX * 100) / 100,
+        foot: currentFootwork(), mode: turn.shotMode });
+    }
+  }
+  function instantDefend() {
+    if (!match || match.phase !== 'playing' || !humanBatting()) return false;
+    if (scene.phase !== 'delivery' || !turn.awaitingShot || turn.shotTaken) return false;
+    return playShotCombo('defend', performance.now(), { mode: 'defence', power: 0.15 });
+  }
+  if (els.modeBtns) els.modeBtns.forEach(function (btn) {
+    var mode = btn.dataset.shotMode;
+    btn.addEventListener('click', function () {
+      GCC.audio.unlock(); GCC.audio.click();
+      setShotMode(mode, true);
+    });
+    if (mode === 'defence') {
+      // Double-tap or hold while ball live = instant defend.
+      btn.addEventListener('pointerdown', function () {
+        var now = performance.now();
+        if (now - turn.lastDefenceTapAt < 420) {
+          turn.lastDefenceTapAt = 0;
+          instantDefend();
+          return;
+        }
+        turn.lastDefenceTapAt = now;
+        clearTimeout(turn.defenceHoldTimer);
+        turn.defenceHoldTimer = setTimeout(function () { instantDefend(); }, 380);
+      });
+      ['pointerup', 'pointercancel', 'pointerleave'].forEach(function (ev) {
+        btn.addEventListener(ev, function () { clearTimeout(turn.defenceHoldTimer); });
+      });
+    }
+  });
 
   /* Bowling selection UI */
   bindSegmented('bowl-line', 'line', function (v) { setAim(parseInt(v, 10) * 0.27, turn.aim.y); });
@@ -929,11 +1968,15 @@
   });
   bindSegmented('bowl-type', 'type', function (v) {
     turn.delivery.type = v;
+    var matchVar = { fast: 'stock', yorker: 'yorker', bouncer: 'bouncer', spin: 'off-spin' }[v];
+    if (matchVar) setVariation(matchVar, false);
     if (v === 'yorker') setAim(turn.aim.x, Math.min(turn.aim.y, 0.1));
     else if (v === 'bouncer') setAim(turn.aim.x, Math.max(turn.aim.y, 0.86));
     else updateDeliveryPreview();
   });
   function setSlower(on) {
+    if (on && !variationSlower(variationById(turn.variation))) { setVariation('slower', false); return; }
+    if (!on && variationSlower(variationById(turn.variation))) { setVariation('stock', false); return; }
     turn.slower = !!on;
     els.btnSlower.classList.toggle('active', turn.slower);
     els.btnSlower.setAttribute('aria-pressed', String(turn.slower));
@@ -970,9 +2013,7 @@
   els.btnBowl.addEventListener('click', function () {
     GCC.audio.unlock(); GCC.audio.click();
     if (turn.meterActive) { lockRelease(); return; }
-    var delivery = GCC.deliveryFromAim(turn.aim.x, turn.aim.y, turn.delivery.type, turn.slower);
-    delivery.field = currentFieldPreset();
-    bowlChosen(delivery);
+    bowlChosen(buildDelivery(turn.power));
   });
 
   /* Bowling release meter: the bowler runs in and the player stops the
@@ -997,7 +2038,7 @@
     els.controlsBowling.classList.add('meter-lock');
     els.btnBowl.textContent = 'RELEASE!';
     els.btnBowl.classList.add('releasing');
-    setCommentary('Running in… release in the green!');
+    setCommentary('Running in… RELEASE in the power sweet zone!');
     setTimer(function () { if (turn.meterActive) lockRelease(); }, turn.meterDuration + 60);
   }
   function hideReleaseMeter() {
@@ -1012,15 +2053,21 @@
   }
   function lockRelease() {
     if (!turn.meterActive || !turn.pendingDelivery) return;
-    var pos = meterPosition(performance.now());
-    var quality = Math.max(0.05, 1 - Math.abs(pos - 0.5) * 1.9);
+    var pos = meterPosition(performance.now()); // needle = power 0..1
+    turn.power = Math.round(pos * 100) / 100;
+    // Sweet zone ~0.62: pace + accuracy. Far right = max pace, spray.
+    var quality = Math.max(0.05, 1 - Math.abs(pos - 0.62) * 1.7);
     var delivery = GCC.applyReleaseDeviation(turn.pendingDelivery, Math.round(quality * 100) / 100);
     delivery.field = turn.pendingDelivery.field || currentFieldPreset();
+    delivery.variation = turn.pendingDelivery.variation || turn.variation;
+    delivery.power = turn.power;
     hideReleaseMeter();
     showTimingFeedback(
-      quality >= 0.92 ? 'Perfect release!' : quality >= 0.7 ? 'Good release'
-      : quality >= 0.45 ? 'Okay release' : 'Loose ball…',
-      quality >= 0.92 ? 'perfect' : quality >= 0.7 ? 'good' : 'bad');
+      (pos >= 0.5 && pos <= 0.75) ? 'Sweet zone! Power ' + Math.round(pos * 100) + '%'
+      : pos > 0.88 ? 'Max pace — sprayed it!'
+      : pos < 0.3 ? 'Gentle — accurate but slow'
+      : 'Power ' + Math.round(pos * 100) + '%',
+      (pos >= 0.5 && pos <= 0.75) ? 'perfect' : pos > 0.88 ? 'bad' : 'good');
     GCC.audio.whistle();
     proceedDelivery(delivery);
   }
@@ -1092,8 +2139,8 @@
 
     if (humanBatting()) {
       showBattingControls(match.freeHit
-        ? 'FREE HIT — swing big, you can\'t get out!'
-        : 'Swipe to hit! Tap = leave · hold = defend · FRONT/BACK chips = footwork');
+        ? 'FREE HIT — Loft mode, swing big, you can\'t get out!'
+        : 'Pick Defence/Stroke/Loft, swipe to hit · tap pitch = leave');
     } else if (match.mode === 'computer') {
       showWaiting('You bowl — the computer is batting…');
     } else if (match.mode === 'online') {
@@ -1115,6 +2162,10 @@
     // AI batsman (computer mode, human bowling): schedule its shot.
     if (match.mode === 'computer' && !humanBatting()) {
       turn.aiShot = GCC.aiShot(match, delivery);
+      if (!turn.aiShot.mode) {
+        turn.aiShot.mode = turn.aiShot.shotId === 'defend' ? 'defence'
+          : turn.aiShot.loft ? 'loft' : 'stroke';
+      }
       turn.creaseX = turn.aiShot.creaseX || 0; // AI shuffles in the crease
       scene.shotId = turn.aiShot.shotId;
       scene.shotFoot = turn.aiShot.foot;
@@ -1169,25 +2220,31 @@
     if (timing < -750 && dir !== 'leave') return false; // far too early — accidental
     turn.shotTaken = true;
     var foot = opts.foot || currentFootwork() || 'auto';
+    var mode = validShotMode(opts.mode || turn.shotMode);
     var power = typeof opts.power === 'number' ? clamp01(opts.power)
       : turn.loftHeld ? 0.9 : 0.68;
     var shot;
-    if ((turn.defendHeld || dir === 'defend') && dir !== 'leave') {
+    if (dir !== 'leave' && (mode === 'defence' || turn.defendHeld || dir === 'defend')) {
       shot = { shotId: 'defend', foot: foot === 'auto' ? 'front' : foot, dir: 'defend',
-        direction: 'defend', timing: Math.round(timing), loft: false,
+        direction: 'defend', timing: Math.round(timing), loft: false, mode: 'defence',
         power: Math.min(power, 0.3), creaseX: turn.creaseX };
     } else {
       var resolved = GCC.resolveShot(foot, dir, turn.delivery);
+      var loft = resolved.id !== 'defend' && resolved.id !== 'leave' &&
+        (mode === 'loft' || turn.loftHeld ||
+         (mode === 'stroke' && typeof opts.loft === 'boolean' ? false : false));
+      // Stroke stays along the ground; Loft goes over the top.
       shot = {
         shotId: resolved.id, foot: resolved.foot, dir: dir,
         direction: GCC.legacyDirection(resolved),
         timing: dir === 'leave' ? 0 : Math.round(timing),
-        loft: (typeof opts.loft === 'boolean' ? opts.loft : !!turn.loftHeld) &&
-          resolved.id !== 'defend' && resolved.id !== 'leave',
-        power: power,
+        loft: loft,
+        mode: dir === 'leave' ? mode : (loft ? 'loft' : 'stroke'),
+        power: mode === 'loft' ? Math.max(power, 0.78) : power,
         creaseX: turn.creaseX
       };
     }
+    showTimingStrip(shot.timing, dir === 'leave' ? 'LEFT IT' : null);
     scene.shotDirection = shot.direction;
     scene.shotId = shot.shotId;
     scene.shotFoot = shot.foot;
@@ -1224,6 +2281,59 @@
   }
   bindFootButton(els.btnFootFront, 'front');
   bindFootButton(els.btnFootBack, 'back');
+  /* Virtual joysticks. Batting: ◀▶ crease, ▲ FRONT / ▼ BACK footwork
+     (stays selected; double-tap = auto). Bowling: drag = aim. */
+  function bindJoystick(el, onMove, onTap) {
+    if (!el) return;
+    var knob = el.querySelector('.joystick-knob');
+    var active = null, lastTapAt = 0;
+    function setKnob(dx, dy) {
+      if (knob) knob.style.transform = 'translate(calc(-50% + ' + dx + 'px), calc(-50% + ' + dy + 'px))';
+    }
+    function handle(e) {
+      var rect = el.getBoundingClientRect();
+      var cx = rect.left + rect.width / 2, cy = rect.top + rect.height / 2;
+      var dx = e.clientX - cx, dy = e.clientY - cy;
+      var max = rect.width / 2 - 8;
+      var dist = Math.hypot(dx, dy);
+      if (dist > max && dist > 0) { dx = dx / dist * max; dy = dy / dist * max; }
+      setKnob(dx, dy);
+      onMove(max ? dx / max : 0, max ? dy / max : 0);
+    }
+    el.addEventListener('pointerdown', function (e) {
+      e.preventDefault(); GCC.audio.unlock();
+      active = e.pointerId;
+      if (el.setPointerCapture) { try { el.setPointerCapture(e.pointerId); } catch (err) {} }
+      var now = performance.now();
+      if (onTap && now - lastTapAt < 420) { onTap(); lastTapAt = 0; }
+      else lastTapAt = now;
+      handle(e);
+    });
+    el.addEventListener('pointermove', function (e) {
+      if (active !== null && e.pointerId === active) handle(e);
+    });
+    ['pointerup', 'pointercancel'].forEach(function (ev) {
+      el.addEventListener(ev, function () { active = null; setKnob(0, 0); });
+    });
+  }
+  bindJoystick(els.joystick, function (nx, ny) {
+    if (!match || match.phase !== 'playing' || !humanBatting()) return;
+    turn.creaseX = GCC.clamp(nx * 0.85, GCC.CREASE_MIN, GCC.CREASE_MAX);
+    scene.creaseX = turn.creaseX;
+    if (ny < -0.42) turn.footwork = 'front';
+    else if (ny > 0.42) turn.footwork = 'back';
+    updateCreaseUI();
+    var now = performance.now();
+    if (match.mode === 'online' && now - turn.lastCreaseSync > 140) {
+      turn.lastCreaseSync = now;
+      GCC.net.send({ type: 'crease', creaseX: Math.round(turn.creaseX * 100) / 100,
+        foot: currentFootwork(), mode: turn.shotMode });
+    }
+  }, function () { turn.footwork = null; updateCreaseUI(); });
+  bindJoystick(els.bowlJoystick, function (nx, ny) {
+    if (!match || match.phase !== 'playing' || !humanBowling() || turn.meterActive) return;
+    setAim(nx * 0.85, GCC.clamp(0.52 - ny * 0.55, 0, 1));
+  }, null);
   /* ================= v4 gesture engine (stage pointer events) =================
      Batting (delivery phase): swipe anywhere = shot, fired at the ~28px
      threshold crossing so timing is responsive; power is estimated from
@@ -1391,7 +2501,7 @@
       updateCreaseUI();
       if (match && match.mode === 'online' && now - turn.lastCreaseSync > 140) {
         turn.lastCreaseSync = now;
-        GCC.net.send({ type: 'crease', creaseX: Math.round(turn.creaseX * 100) / 100 });
+        GCC.net.send({ type: 'crease', creaseX: Math.round(turn.creaseX * 100) / 100, foot: currentFootwork(), mode: turn.shotMode });
       }
       return;
     }
@@ -1464,7 +2574,7 @@
     var key = e.key.toLowerCase();
     keysDown[key] = false;
     if (key === 'shift') setLoft(false);
-    if (key === 'e') setDefend(false);
+    if (key === 'e') { setDefend(false); clearTimeout(turn.defenceHoldTimer); }
     if ((key === 'a' && turn.moveDir < 0) || (key === 'd' && turn.moveDir > 0)) {
       turn.moveDir = keysDown.a ? -1 : keysDown.d ? 1 : 0;
       updateCreaseUI();
@@ -1476,7 +2586,7 @@
     if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
     var wasDown = !!keysDown[key];
     keysDown[key] = true;
-    if (key === 'shift') { setLoft(true); return; }
+    if (key === 'shift') { setLoft(true); if (match && match.phase === 'playing' && humanBatting()) setShotMode('loft', true); return; }
     if (['arrowleft', 'arrowright', 'arrowup', 'arrowdown', ' '].includes(key)) e.preventDefault();
     GCC.audio.unlock();
     if (!els.help.classList.contains('hidden')) {
@@ -1523,6 +2633,11 @@
         var ly = lengths[key] === 'yorker' ? 0.05 : lengths[key] === 'full' ? 0.27
           : lengths[key] === 'short' ? 0.84 : 0.52;
         setAim(turn.aim.x, ly);
+      } else if (key === 'q') {
+        var vlist = variationsList();
+        var vi = vlist.map(function (v) { return v.id; }).indexOf(turn.variation);
+        var nv = setVariation(vlist[(vi + 1) % vlist.length].id, true);
+        toast('Variation: ' + nv.name, true);
       } else if (key === 'f') setSlower(!turn.slower);
       else if (key === 'g') {
         var ids = GCC.FIELD_PRESETS.map(function (f) { return f.id; });
@@ -1537,18 +2652,28 @@
     if (key === 'a') { turn.moveDir = -1; updateCreaseUI(); return; }
     if (key === 'd') { turn.moveDir = 1; updateCreaseUI(); return; }
     if (key === 'w' || key === 's') { updateCreaseUI(); return; }
+    if (key === '1') { setShotMode('defence', true); return; }
+    if (key === '2') { setShotMode('stroke', true); return; }
+    if (key === '3') { setShotMode('loft', true); return; }
     if (key === 'e') {
+      // E selects Defence mode; double-tap/hold E while ball live = instant defend.
+      setShotMode('defence', true);
       setDefend(true);
-      if (!wasDown && scene.phase === 'delivery' && turn.awaitingShot && !turn.shotTaken) {
-        // Tap E alone = block; hold E + arrow also blocks (handled in playShotCombo).
-        setTimer(function () {
-          if (!turn.shotTaken && turn.defendHeld) playShotCombo('S');
-        }, 90);
+      if (!wasDown) {
+        var nowE = performance.now();
+        if (nowE - turn.lastETapAt < 420) { turn.lastETapAt = 0; instantDefend(); }
+        else {
+          turn.lastETapAt = nowE;
+          clearTimeout(turn.defenceHoldTimer);
+          turn.defenceHoldTimer = setTimeout(function () {
+            if (keysDown.e) instantDefend();
+          }, 380);
+        }
       }
       return;
     }
     if (key === 'l') { playShotCombo('leave'); return; }
-    if (key === ' ') { playShotCombo('N'); return; }
+    if (key === ' ') { setShotMode('stroke', true); playShotCombo('N', performance.now(), { mode: 'stroke' }); return; }
     if (key.indexOf('arrow') === 0 && !wasDown) {
       if (turn.pendingShotTimer) return; // diagonal buffer already running
       turn.pendingShotAt = performance.now();
@@ -1571,6 +2696,7 @@
     turn.awaitingShot = false;
     clearTimers();
     var outcome = GCC.computeOutcome(turn.delivery, shot, {
+      state: match, pitch: match.pitch,
       freeHit: match.freeHit,
       field: match.fieldPreset || scene.fieldPreset,
       creaseX: shot && typeof shot.creaseX === 'number' ? shot.creaseX
@@ -1590,6 +2716,18 @@
       outcome.power = shot && typeof shot.power === 'number' ? clamp01(shot.power) : 0;
     }
     scene.lastSpeedKmh = outcome.speedKmh;
+    if (turn.delivery) {
+      outcome.variation = outcome.variation || turn.delivery.variation || null;
+      if (typeof outcome.power !== 'number' || !shot) {
+        outcome.deliveryPower = typeof turn.delivery.power === 'number' ? turn.delivery.power : null;
+      }
+    }
+    if (shot && shot.mode) outcome.mode = shot.mode;
+    if (!outcome.mode && match) {
+      outcome.mode = (match.mode === 'online' && !iAmBatting())
+        ? (turn.remoteMode || null)
+        : humanBatting() ? turn.shotMode : null;
+    }
     return outcome;
   }
   function interactiveEligible(outcome, info) {
@@ -1606,6 +2744,7 @@
     var pitchBefore = match.pitchMap.length;
     var inningsIdx = match.innings - 1;
     var events = GCC.applyOutcome(match, outcome);
+    trackOutcomeLocally(outcome);
     // Fallbacks only if state.js didn't record wagon/pitch data itself.
     if (match.wagon[0].length + match.wagon[1].length === wagonBefore &&
         typeof outcome.sector === 'number' && outcome.shotId && outcome.shotId !== 'leave') {
@@ -1616,7 +2755,9 @@
     }
     if (match.pitchMap.length === pitchBefore && turn.delivery) {
       match.pitchMap.push({
-        aimX: turn.delivery.aimX, aimY: turn.delivery.aimY, type: turn.delivery.type
+        aimX: turn.delivery.aimX, aimY: turn.delivery.aimY, type: turn.delivery.type,
+        variation: turn.delivery.variation || null,
+        power: typeof turn.delivery.power === 'number' ? turn.delivery.power : null
       });
     }
     saveMatch();
@@ -2000,8 +3141,10 @@
     scene.celebrate = !!outcome.wicket;
     showControls(null);
     updateHUD();
-    setCommentary(outcome.commentary +
-      (outcome.speedKmh ? ' · ⚡ ' + outcome.speedKmh + ' km/h' : ''));
+    setCommentary(commentaryText(outcome) +
+      (typeof GCC.commentaryFor === 'function' ? ''
+        : (outcome.speedKmh ? ' · ⚡ ' + outcome.speedKmh + ' km/h' : '') +
+          (outcome.variation ? ' · ' + variationById(outcome.variation).name : '')));
     if (!outcome.interactiveResolved && shotDirection && shotDirection !== 'defend' && outcome.quality > 0.25) {
       GCC.audio.batHit(Math.min(1, outcome.quality));
     } else if (!outcome.interactiveResolved && shotDirection === 'defend') {
@@ -2016,7 +3159,11 @@
       var cls = outcome.banner === 'SIX!' ? 'gold'
         : (outcome.banner === 'WICKET!' || outcome.banner === 'RUN OUT!') ? 'red'
         : (outcome.banner === 'FOUR!' || outcome.banner === 'SAVED!') ? 'teal' : '';
-      showBanner(outcome.banner, cls);
+      var sp2 = match ? strikerPlayer() : null;
+      var sub = outcome.wicket && bowlerPlayer() ? bowlerPlayer().name + ' strikes!'
+        : outcome.runs >= 4 && sp2 ? sp2.name + (outcome.shotName ? ' · ' + outcome.shotName : '')
+        : outcome.shotName || '';
+      showBanner(outcome.banner, cls, sub);
     }
     setTimer(function () {
       if (!match) return;
@@ -2060,6 +3207,7 @@
       wait.textContent = 'Waiting for the host to start the chase…';
       els.breakText.appendChild(wait);
     }
+    renderScorecardInto(els.breakScorecard);
     drawWagon(els.breakWagonCanvas);
     showPanel(els.breakPanel);
     setCommentary(null);
@@ -2068,6 +3216,9 @@
     GCC.audio.unlock(); GCC.audio.click();
     if (!match || match.phase !== 'break') return;
     GCC.startSecondInnings(match);
+    if (typeof GCC.ensureV5 !== 'function') {
+      match.strikerIdx = 0; match.nonStrikerIdx = 1; match.bowlerIdx = defaultBowlerIdx();
+    } else ensureV5Local();
     saveMatch();
     if (match.mode === 'online' && match.role === 'host') {
       GCC.net.send({ type: 'state_sync', state: guestCopy(match) });
@@ -2103,6 +3254,7 @@
       : '';
     els.btnRematch.textContent = match.mode === 'online' && match.role === 'guest'
       ? 'Ask for Rematch ↻' : 'Rematch ↻';
+    renderScorecardInto(els.resultScorecard);
     drawWagon(els.resultWagonCanvas);
     showPanel(els.result);
     GCC.audio.cheer(true);
@@ -2125,20 +3277,24 @@
 
   function restartMatch() {
     var prev = match;
-    var firstBatting = prev.firstInnings ? (prev.firstInnings.team === 0 ? 1 : 0) : 0;
     match = GCC.createMatch({
       mode: prev.mode, teamCodes: prev.teamCodes, labels: prev.labels,
       overs: prev.oversLimit, wickets: prev.wicketsLimit, difficulty: prev.difficulty,
-      battingFirst: firstBatting, role: prev.role, roomCode: prev.roomCode,
+      battingFirst: 0, toss: true, tossCaller: prev.mode === 'online' ? 1 : 0, role: prev.role, roomCode: prev.roomCode,
       peerId: prev.peerId, myIndex: prev.myIndex, muted: GCC.audio.isMuted(),
       fieldPreset: prev.fieldPreset
     });
     if (prev.fieldByTeam) match.fieldByTeam = prev.fieldByTeam.slice();
+    match.phase = 'toss';
+    match.toss = { caller: match.mode === 'online' ? 1 : 0, call: null, result: null, winner: null, choice: null };
+    match.orderReady = [false, false];
+    orderReadyMine = false;
+    ensureV5Local();
     saveMatch();
     if (match.mode === 'online' && match.role === 'host') {
       GCC.net.send({ type: 'start', state: guestCopy(match) });
     }
-    toast(teamOf(firstBatting).name + ' bat first this time!', true);
+    toast('Rematch — to the toss!', true);
     beginMatch();
   }
 
@@ -2172,8 +3328,15 @@
     pendingGuestTeam = null;
     guestNeedsTeamPick = false;
     GCC.storage.clear();
+    clearFlowTimeout();
+    commentaryHistory = [];
     els.hud.classList.add('hidden');
     els.btnLeave.classList.add('hidden');
+    if (els.btnScorecard) els.btnScorecard.classList.add('hidden');
+    if (els.scorecardPanel) els.scorecardPanel.classList.add('hidden');
+    if (els.timingStrip) els.timingStrip.classList.add('hidden');
+    if (els.fieldDiagramWrap) els.fieldDiagramWrap.classList.add('hidden');
+    if (els.rotateHint) els.rotateHint.classList.add('hidden');
     if (els.btnWagon) els.btnWagon.classList.add('hidden');
     if (els.panelWagon) els.panelWagon.classList.add('hidden');
     scene.lastSpeedKmh = null;
@@ -2190,24 +3353,23 @@
   /* ---------------- Local / computer match start ---------------- */
   function startLocalMatch() {
     var settings = readMatchSettings();
-    var battingFirst, tossText = null;
-    if (setup.batFirst === 'toss') {
-      battingFirst = Math.random() < 0.5 ? 0 : 1;
-      tossText = '🪙 Toss: ' + GCC.teamByCode(battingFirst === 0 ? setup.teamA : setup.teamB).name + ' bat first!';
-    } else {
-      battingFirst = setup.batFirst === 'a' ? 0 : 1;
-    }
+    var doToss = setup.batFirst === 'toss';
+    var battingFirst = doToss ? 0 : setup.batFirst === 'a' ? 0 : 1;
     match = GCC.createMatch({
       mode: setup.mode,
       teamCodes: [setup.teamA, setup.teamB],
       labels: setup.mode === 'local' ? ['Player 1', 'Player 2'] : ['You', 'Computer'],
       overs: settings.overs, wickets: settings.wickets,
-      difficulty: setup.difficulty, battingFirst: battingFirst,
+      difficulty: setup.difficulty, battingFirst: battingFirst, toss: doToss, tossCaller: 0,
       myIndex: setup.mode === 'computer' ? 0 : null,
       muted: GCC.audio.isMuted()
     });
     lobby = null;
-    if (tossText) { showBanner('TOSS', 'gold'); toast(tossText, true); }
+    match.phase = doToss ? 'toss' : 'pitch';
+    match.toss = doToss ? { caller: setup.mode === 'online' ? 1 : 0, call: null, result: null, winner: null, choice: null } : { winner: battingFirst, choice: 'bat', stage: 'done', skipped: true };
+    match.orderReady = [false, false];
+    orderReadyMine = false;
+    ensureV5Local();
     beginMatch();
   }
 
@@ -2321,6 +3483,45 @@
       return;
     }
     if (!match) return;
+    if (msg.type === 'toss_call') {
+      if (match.phase === 'toss' && tossStage() === 'call') {
+        hostResolveTossCall(msg.call === 'tails' ? 'tails' : 'heads');
+      }
+      return;
+    }
+    if (msg.type === 'toss_choice') {
+      if (match.phase === 'toss' && tossStage() === 'choice' && match.toss.winner === 1) {
+        hostResolveTossChoice(msg.choice === 'bowl' ? 'bowl' : 'bat');
+      }
+      return;
+    }
+    if (msg.type === 'order_update') {
+      if (match.phase !== 'order' || msg.team !== 1 || !Array.isArray(msg.names)) return;
+      var xi = match.players[1] || [];
+      var byName = {};
+      xi.forEach(function (pl) { byName[pl.name] = pl; });
+      if (msg.names.length !== xi.length) return;
+      var reordered = [];
+      for (var oi = 0; oi < msg.names.length; oi++) {
+        if (!byName[msg.names[oi]]) return; // not a permutation — reject
+        reordered.push(byName[msg.names[oi]]);
+        delete byName[msg.names[oi]];
+      }
+      match.players[1] = reordered;
+      saveMatch();
+      GCC.net.send({ type: 'order_sync', state: guestCopy(match) });
+      if (!els.orderPanel.classList.contains('hidden')) renderOrder();
+      return;
+    }
+    if (msg.type === 'order_ready') {
+      if (match.phase !== 'order') return;
+      if (!Array.isArray(match.orderReady)) match.orderReady = [false, false];
+      match.orderReady[1] = true;
+      saveMatch();
+      if (match.orderReady[0] && match.orderReady[1]) startPlayingFromOrder();
+      else if (!els.orderPanel.classList.contains('hidden')) renderOrder();
+      return;
+    }
     if (msg.type === 'interactive_input') { hostOnInteractiveInput(msg); return; }
     if (msg.type === 'field') {
       // Only the bowling side sets the field.
@@ -2335,6 +3536,8 @@
     if (msg.type === 'crease') {
       if (!iAmBatting() && typeof msg.creaseX === 'number') {
         turn.remoteCreaseX = GCC.clamp(msg.creaseX, GCC.CREASE_MIN, GCC.CREASE_MAX);
+        turn.remoteFoot = ['front', 'back'].indexOf(msg.foot) >= 0 ? msg.foot : null;
+        turn.remoteMode = validShotMode(msg.mode);
       }
       return;
     }
@@ -2342,6 +3545,12 @@
       if (match.phase !== 'playing' || msg.ballSeq !== turn.ballSeq) return;
       if (iAmBatting()) {
         var delivery = GCC.normalizeDelivery(msg.delivery || {});
+        var gv = variationById(msg.delivery && msg.delivery.variation);
+        delivery.variation = gv.id;
+        delivery.type = variationType(gv);
+        delivery.slower = variationSlower(gv);
+        delivery.power = clamp01(typeof (msg.delivery && msg.delivery.power) === 'number'
+          ? msg.delivery.power : 0.62);
         delivery.field = msg.delivery && msg.delivery.field
           ? GCC.fieldPresetById(msg.delivery.field).id : match.fieldPreset;
         GCC.setFieldPreset(match, delivery.field);
@@ -2364,8 +3573,12 @@
           timing: GCC.clamp(msg.shot.timing || 0, -800, 800),
           loft: !!msg.shot.loft,
           power: clamp01(typeof msg.shot.power === 'number' ? msg.shot.power : 0.68),
-          creaseX: GCC.clamp(msg.shot.creaseX || 0, GCC.CREASE_MIN, GCC.CREASE_MAX)
+          creaseX: GCC.clamp(msg.shot.creaseX || 0, GCC.CREASE_MIN, GCC.CREASE_MAX),
+          mode: validShotMode(msg.shot.mode)
         };
+        if (shot.mode === 'defence') { shot.shotId = 'defend'; shot.dir = 'defend'; shot.direction = 'defend'; shot.loft = false; }
+        if (shot.mode === 'loft' && shot.shotId !== 'defend' && shot.shotId !== 'leave') shot.loft = true;
+        if (shot.mode === 'stroke') shot.loft = false;
         turn.remoteCreaseX = shot.creaseX;
         scene.shotDirection = shot.direction;
         scene.shotId = shot.shotId;
@@ -2392,7 +3605,10 @@
   function resumeAfterReconnect() {
     toast('Opponent reconnected — resuming the match.', true);
     if (!match) return;
-    if (match.phase === 'playing') nextBall();
+    if (match.phase === 'toss') showToss();
+    else if (match.phase === 'pitch') showPitch();
+    else if (match.phase === 'order') showOrder();
+    else if (match.phase === 'playing') nextBall();
     else if (match.phase === 'break') showBreak();
     else if (match.phase === 'result') showResult();
   }
@@ -2400,26 +3616,24 @@
   els.btnLobbyStart.addEventListener('click', function () {
     GCC.audio.unlock(); GCC.audio.click();
     if (!lobby || !pendingGuestTeam) return;
-    var battingFirst, tossText = null;
-    if (lobby.batFirst === 'toss') {
-      battingFirst = Math.random() < 0.5 ? 0 : 1;
-      tossText = '🪙 Toss: ' + GCC.teamByCode(battingFirst === 0 ? lobby.myTeam : pendingGuestTeam).name + ' bat first!';
-    } else {
-      battingFirst = lobby.batFirst === 'a' ? 0 : 1;
-    }
+    var doToss = lobby.batFirst === 'toss';
+    var battingFirst = doToss ? 0 : lobby.batFirst === 'a' ? 0 : 1;
     match = GCC.createMatch({
       mode: 'online',
       teamCodes: [lobby.myTeam, pendingGuestTeam],
       labels: ['Host', 'Guest'],
       overs: lobby.overs, wickets: lobby.wickets,
-      battingFirst: battingFirst, role: 'host',
+      battingFirst: battingFirst, toss: doToss, tossCaller: 1, role: 'host',
       roomCode: lobby.roomCode, peerId: GCC.net.myPeerId(),
       myIndex: 0, muted: GCC.audio.isMuted()
     });
-    match.tossText = tossText;
+    match.phase = doToss ? 'toss' : 'pitch';
+    match.toss = doToss ? { caller: 1, call: null, result: null, winner: null, choice: null } : { caller: 1, winner: battingFirst, choice: 'bat', stage: 'done', skipped: true };
+    match.orderReady = [false, false];
+    orderReadyMine = false;
+    ensureV5Local();
     lobby = null;
     GCC.net.send({ type: 'start', state: guestCopy(match) });
-    if (tossText) toast(tossText, true);
     beginMatch();
   });
 
@@ -2559,12 +3773,38 @@
     }
     if (msg.type === 'start' || msg.type === 'resume') {
       match = msg.state;
-      normalizeMatchData();
+      ensureV5Local();
       lobby = null;
+      orderReadyMine = !!(Array.isArray(match.orderReady) && match.orderReady[1]);
       saveMatch();
       if (msg.type === 'start' && match.tossText) toast(match.tossText, true);
       if (msg.type === 'resume') toast('Match synced — resuming.', true);
       beginMatch();
+      return;
+    }
+    if (msg.type === 'toss_result') {
+      match = msg.state;
+      ensureV5Local();
+      lobby = null;
+      saveMatch();
+      showPanel(els.tossPanel);
+      showControls(null);
+      updateHUD();
+      afterTossFlip();
+      return;
+    }
+    if (msg.type === 'phase_sync' || msg.type === 'order_sync') {
+      var wasOrder = match && match.phase === 'order';
+      match = msg.state;
+      ensureV5Local();
+      lobby = null;
+      saveMatch();
+      if (match.phase === 'pitch') showPitch();
+      else if (match.phase === 'order') {
+        if (msg.type === 'order_sync' && wasOrder && !els.orderPanel.classList.contains('hidden')) renderOrder();
+        else showOrder();
+      }
+      else if (match.phase === 'toss') showToss();
       return;
     }
     if (!match) return;
@@ -2582,6 +3822,8 @@
     if (msg.type === 'crease') {
       if (!iAmBatting() && typeof msg.creaseX === 'number') {
         turn.remoteCreaseX = GCC.clamp(msg.creaseX, GCC.CREASE_MIN, GCC.CREASE_MAX);
+        turn.remoteFoot = ['front', 'back'].indexOf(msg.foot) >= 0 ? msg.foot : null;
+        turn.remoteMode = validShotMode(msg.mode);
       }
       return;
     }
@@ -2611,8 +3853,12 @@
       playOutcome(msg.outcome, msg.shotDirection, events);
     } else if (msg.type === 'state_sync') {
       match = msg.state;
+      ensureV5Local();
       saveMatch();
       if (match.phase === 'playing') { showPanel(null); syncSceneTeams(); updateHUD(); nextBall(); }
+      else if (match.phase === 'toss') showToss();
+      else if (match.phase === 'pitch') showPitch();
+      else if (match.phase === 'order') showOrder();
       else if (match.phase === 'break') showBreak();
       else if (match.phase === 'result') showResult();
     } else if (msg.type === 'rematch_declined') {
@@ -2679,7 +3925,7 @@
         updateCreaseUI();
         if (match.mode === 'online' && now - turn.lastCreaseSync > 140) {
           turn.lastCreaseSync = now;
-          GCC.net.send({ type: 'crease', creaseX: Math.round(turn.creaseX * 100) / 100 });
+          GCC.net.send({ type: 'crease', creaseX: Math.round(turn.creaseX * 100) / 100, foot: currentFootwork(), mode: turn.shotMode });
         }
       }
       scene.creaseX = turn.creaseX;
@@ -2704,6 +3950,9 @@
     applyMuted(loadMuted());
     buildGuide();
     buildFieldButtons();
+    buildVariationWheel();
+    setVariation(turn.variation, false);
+    setShotMode(turn.shotMode, false);
     updateAimUI();
     drawFieldMap();
     requestAnimationFrame(frame);
@@ -2720,7 +3969,7 @@
     }
     if (saved && saved.teamCodes && saved.phase) {
       match = saved;
-      normalizeMatchData();
+      ensureV5Local();
       if (!match.fieldByTeam) match.fieldByTeam = ['balanced', 'balanced'];
       if (!match.fieldPreset) match.fieldPreset = match.fieldByTeam[GCC.bowlingIndex(match)];
       scene.fieldPreset = match.fieldPreset;
@@ -2731,8 +3980,13 @@
       updateHUD();
       if (match.mode === 'online') {
         intentionalLeave = false;
-        showPanel(null);
-        showWaiting('Reconnecting to your opponent…');
+        orderReadyMine = !!(Array.isArray(match.orderReady) && match.myIndex != null && match.orderReady[match.myIndex]);
+        if (['toss', 'pitch', 'order', 'break', 'result'].indexOf(match.phase) >= 0) {
+          beginMatch(); // restore exact pre-match screen
+        } else {
+          showPanel(null);
+          showWaiting('Reconnecting to your opponent…');
+        }
         if (match.role === 'host') {
           GCC.net.createHost(match.roomCode, hostHandlers());
           // If the guest never left, they'll reconnect to us; if they're

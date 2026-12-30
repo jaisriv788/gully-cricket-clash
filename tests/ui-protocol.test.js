@@ -154,9 +154,41 @@ async function flush() {
 
 /* Drive one window through whatever the game asks for, until the result
    panel shows or the step budget runs out. Returns true if finished. */
+function quickMatch(win, mode) {
+  win.doc.querySelector('[data-mode="' + mode + '"]').click();
+  win.doc.querySelector('[data-overs="custom"]').click();
+  win.doc.getElementById('input-custom-overs').value = '1';
+  win.doc.querySelector('[data-wickets="1"]').click();
+}
+async function driveFlow(win) {
+  if (win.visible('panel-toss')) {
+    if (!win.doc.getElementById('toss-call-row').classList.contains('hidden')) {
+      win.click('btn-toss-heads');
+    } else if (!win.doc.getElementById('toss-choice-row').classList.contains('hidden')) {
+      win.click('btn-toss-bat');
+    }
+    await win.advance(420);
+    return true;
+  }
+  if (win.visible('panel-pitch')) {
+    const btn = win.doc.getElementById('btn-pitch-continue');
+    if (!btn.disabled) win.click('btn-pitch-continue');
+    await win.advance(160);
+    return true;
+  }
+  if (win.visible('panel-order')) {
+    const btn = win.doc.getElementById('btn-order-confirm');
+    if (!btn.disabled) win.click('btn-order-confirm');
+    await win.advance(160);
+    return true;
+  }
+  return false;
+}
 async function drive(win, maxSteps, partner) {
   for (let step = 0; step < maxSteps; step++) {
     if (win.visible('panel-result')) return true;
+    if (partner && await driveFlow(partner)) { await win.advance(160); continue; }
+    if (await driveFlow(win)) { if (partner) await partner.advance(160); continue; }
     if (partner && partner.visible('controls-interactive')) {
       const ps = partner.doc.getElementById('btn-stay');
       const pt = partner.doc.getElementById('btn-throw');
@@ -184,6 +216,8 @@ async function drive(win, maxSteps, partner) {
       const pBowl = partner.doc.getElementById('btn-bowl');
       if (!pBowl.classList.contains('releasing')) {
         partner.key('ArrowRight');
+        const pv = partner.doc.querySelectorAll('.variation-btn');
+        if (pv.length) pv[step % pv.length].click();
         const fb = partner.doc.querySelectorAll('#bowl-field .seg');
         if (fb.length) fb[step % fb.length].click();
         partner.click('btn-bowl');
@@ -204,6 +238,8 @@ async function drive(win, maxSteps, partner) {
       if (!bowlBtn.classList.contains('releasing')) {
         // Aim with keyboard + set a field, like a real bowler.
         win.key('ArrowLeft'); win.key('ArrowLeft'); win.key('ArrowDown');
+        const varBtns = win.doc.querySelectorAll('.variation-btn');
+        if (varBtns.length) varBtns[(step + 2) % varBtns.length].click();
         const fieldBtns = win.doc.querySelectorAll('#bowl-field .seg');
         if (fieldBtns.length && step % 2 === 0) fieldBtns[step % fieldBtns.length].click();
         win.click('btn-bowl'); // start run-up / release meter
@@ -217,6 +253,7 @@ async function drive(win, maxSteps, partner) {
     if (win.visible('controls-batting')) {
       // Crease movement + footwork + combo shot. Contact time varies by
       // mode, so probe with arrows (too-early presses are ignored).
+      win.click('btn-mode-loft'); // mode select (synced online via crease msg)
       win.key('a'); await win.advance(220); win.keyUp('a'); // shuffle across
       if (partner) await partner.advance(220);
       win.key('w'); // front foot held
@@ -254,17 +291,35 @@ async function drive(win, maxSteps, partner) {
     const guideText = win.doc.getElementById('panel-help').textContent;
     for (const name of ['Cover drive', 'Sweep', 'Reverse sweep', 'Cut', 'Pull', 'Hook',
       'Dig out', 'Late cut', 'Move in crease', 'Attacking', 'Death Overs', 'Spin Trap',
-      'swipe', 'Tap', 'Press & hold', 'RUN', 'STAY', 'THROW', 'DIVE', 'fielding',
-      'wagon wheel', 'pitch map', 'replay', 'run out', 'swipe up']) {
+      'swipe', 'Tap on the pitch = leave', 'RUN', 'STAY', 'THROW', 'DIVE', 'fielding',
+      'wagon wheel', 'pitch map', 'replay', 'run out',
+      'Defence', 'Stroke', 'Loft', 'joystick', 'double-tap or hold the Defence button',
+      'variation wheel', 'power meter', 'toss', 'pitch report', 'batting order',
+      'scorecard', 'timing strip', '2 / 5 / 10 / 20 overs', 'Heads', 'Tails']) {
       assert(guideText.includes(name), 'guide mentions ' + name);
     }
     const fieldRows = win.doc.querySelectorAll('#guide-fields tbody tr');
     assert.strictEqual(fieldRows.length, 6, 'guide field table rows');
     win.click('btn-help-close');
-    // v4 batting is swipe-only: no shot pad, no move/defend/leave/loft clusters.
-    assert.strictEqual(win.doc.querySelectorAll('.pad-btn').length, 0, 'no shot pad in v4');
-    assert(!win.doc.getElementById('btn-move-left') && !win.doc.getElementById('btn-defend') &&
-      !win.doc.getElementById('btn-loft'), 'no batting button clusters in v4');
+    // v5: joystick + Defence/Stroke/Loft, variation wheel, toss/pitch/order/scorecard.
+    assert.strictEqual(win.doc.querySelectorAll('.pad-btn').length, 0, 'no shot pad');
+    assert(win.doc.getElementById('joystick') && win.doc.getElementById('bowl-joystick'),
+      'batting + bowling joysticks');
+    assert.strictEqual(win.doc.querySelectorAll('.shot-mode-btn').length, 3, 'Defence/Stroke/Loft buttons');
+    assert(win.doc.getElementById('btn-mode-stroke').classList.contains('selected'),
+      'Stroke selected by default');
+    const varBtns = win.doc.querySelectorAll('.variation-btn');
+    assert.strictEqual(varBtns.length, win.w.GCC.VARIATIONS.length,
+      'variation wheel has every GCC.VARIATIONS entry');
+    assert.strictEqual(win.doc.querySelectorAll('.variation-group').length, 2, 'pace + spin groups');
+    for (const id of ['panel-toss', 'panel-pitch', 'panel-order', 'panel-scorecard',
+      'timing-strip', 'timing-marker', 'field-diagram', 'btn-scorecard',
+      'hud-striker', 'hud-nonstriker', 'hud-bowler', 'rotate-hint']) {
+      assert(win.doc.getElementById(id), 'v5 DOM #' + id);
+    }
+    for (const f of ['2', '5', '10', '20', 'custom']) {
+      assert(win.doc.querySelector('[data-format="' + f + '"]'), 'format preset ' + f);
+    }
     assert(win.doc.getElementById('btn-foot-front') && win.doc.getElementById('btn-foot-back'),
       'FRONT/BACK chips remain');
     assert(win.doc.getElementById('crease-dot'), 'crease meter remains');
@@ -276,19 +331,52 @@ async function drive(win, maxSteps, partner) {
       win.doc.getElementById('btn-throw') && win.doc.getElementById('btn-dive'),
       'interactive RUN/STAY/THROW/DIVE chips exist');
     assert.strictEqual(win.doc.querySelectorAll('#bowl-field .seg').length, 6, 'field preset buttons');
-    console.log('  guide + v4 swipe controls: PASS');
+    console.log('  guide + v5 joystick/mode/wheel controls: PASS');
   }
 
-  /* ---- Vs Computer: full 1-over match, sessionStorage only ---- */
+  /* ---- Vs Computer: toss -> pitch -> order -> match, sessionStorage only ---- */
   {
     const win = makeWindow(makeBroker());
     await flush();
+    // Format presets set overs + suggested wickets.
     win.doc.querySelector('[data-mode="computer"]').click();
-    win.doc.querySelector('[data-overs="1"]').click();
-    win.doc.querySelector('[data-wickets="1"]').click();
+    win.doc.querySelector('[data-format="10"]').click();
+    assert(win.doc.querySelector('[data-format="10"]').classList.contains('active'), '10-over format active');
+    assert(win.doc.querySelector('[data-wickets="8"]').classList.contains('active'), '10 overs suggests 8 wickets');
+    win.doc.querySelector('[data-format="20"]').click();
+    assert(win.doc.querySelector('[data-wickets="10"]').classList.contains('active'), '20 overs suggests 10 wickets');
+    quickMatch(win, 'computer');
     win.click('btn-start');
     await win.advance(100);
-    assert(win.visible('hud'), 'HUD shows at match start');
+    assert(win.visible('panel-toss'), 'toss screen first');
+    win.click('btn-toss-heads');
+    for (let i = 0; i < 30 && !win.visible('panel-pitch'); i++) {
+      if (!win.doc.getElementById('toss-choice-row').classList.contains('hidden')) {
+        win.click('btn-toss-bat');
+      }
+      await win.advance(300);
+    }
+    assert(win.visible('panel-pitch'), 'pitch report after toss');
+    assert(win.doc.getElementById('pitch-report').textContent.includes('Par score'), 'pitch par shown');
+    win.click('btn-pitch-continue');
+    await win.advance(100);
+    assert(win.visible('panel-order'), 'batting order after pitch');
+    assert.strictEqual(win.doc.querySelectorAll('.order-row').length, 22, 'both XIs shown');
+    const firstName = win.doc.querySelector('.order-row .order-name').textContent;
+    win.doc.querySelector('.order-row .order-move button:last-child').click(); // move opener down
+    assert(win.doc.querySelector('.order-row .order-name').textContent !== firstName,
+      'own XI reorder works');
+    win.click('btn-order-confirm');
+    await win.advance(150);
+    assert(win.visible('hud'), 'score strip shows at match start');
+    assert(win.doc.getElementById('hud-striker').textContent.length > 2, 'striker in score strip');
+    assert(win.doc.getElementById('hud-bowler').textContent.length > 2, 'bowler in score strip');
+    assert(win.visible('field-diagram-wrap'), 'field diagram visible during play');
+    win.click('btn-scorecard');
+    await win.advance(60);
+    assert(win.visible('panel-scorecard'), 'live scorecard overlay opens');
+    assert(win.doc.getElementById('scorecard-body').textContent.includes('Bowler'), 'scorecard figures');
+    win.click('btn-scorecard-close');
     const done = await drive(win, 340);
     assert(done, 'vs Computer match completes');
     assert(win.doc.getElementById('result-text').textContent.length > 5, 'result text present');
@@ -300,31 +388,53 @@ async function drive(win, maxSteps, partner) {
       'wagon data in session state');
     assert(Array.isArray(savedState.pitchMap) && savedState.pitchMap.length > 0,
       'pitch map data in session state: ' + JSON.stringify(savedState.pitchMap));
+    assert(savedState.pitchMap.some((d) => d.variation), 'variation recorded on deliveries');
+    assert(Array.isArray(savedState.card) && savedState.card.length === 2, 'scorecard in state');
+    assert(win.doc.getElementById('result-scorecard').textContent.includes('Batter'),
+      'result scorecard auto-shown');
     console.log('  vs Computer match: PASS');
   }
 
   /* ---- Refresh restore: new window, same sessionStorage ---- */
   {
     const broker = makeBroker();
+    // Mid-flow refresh: toss -> pitch screen restores.
+    {
+      const flow = makeWindow(broker);
+      await flush();
+      quickMatch(flow, 'computer');
+      flow.click('btn-start');
+      await flow.advance(80);
+      flow.click('btn-toss-tails');
+      for (let i = 0; i < 30 && !flow.visible('panel-pitch'); i++) {
+        if (!flow.doc.getElementById('toss-choice-row').classList.contains('hidden')) {
+          flow.click('btn-toss-bowl');
+        }
+        await flow.advance(300);
+      }
+      assert(flow.visible('panel-pitch'), 'pitch before refresh');
+      const savedFlow = {};
+      for (let i = 0; i < flow.w.sessionStorage.length; i++) {
+        const k = flow.w.sessionStorage.key(i);
+        savedFlow[k] = flow.w.sessionStorage.getItem(k);
+      }
+      const flow2 = makeWindow(broker, savedFlow);
+      await flush();
+      await flow2.advance(150);
+      assert(flow2.visible('panel-pitch'), 'pitch screen restored after refresh');
+    }
     const win = makeWindow(broker);
     await flush();
-    win.doc.querySelector('[data-mode="computer"]').click();
+    quickMatch(win, 'computer');
     win.click('btn-start');
     await win.advance(100);
+    for (let i = 0; i < 40 && !win.visible('controls-batting') && !win.visible('controls-bowling'); i++) {
+      await driveFlow(win);
+      await win.advance(200);
+    }
     // Play until at least one ball is bowled (scoreboard chips appear).
     for (let i = 0; i < 80 && !win.doc.querySelector('#hud-balls .ball-chip'); i++) {
-      if (win.visible('controls-interactive')) {
-        const stay = win.doc.getElementById('btn-stay');
-        if (!stay.disabled) stay.click();
-        await win.advance(500);
-        continue;
-      }
-      if (win.visible('btn-skip-replay')) { win.click('btn-skip-replay'); continue; }
-      if (win.visible('controls-batting')) {
-        await win.advance(2260);
-        win.key('ArrowUp');
-      }
-      await win.advance(300);
+      await drive(win, 3);
     }
     assert(win.doc.querySelector('#hud-balls .ball-chip'), 'a ball was bowled before refresh');
     const saved = {};
@@ -346,9 +456,7 @@ async function drive(win, maxSteps, partner) {
   {
     const win = makeWindow(makeBroker());
     await flush();
-    win.doc.querySelector('[data-mode="local"]').click();
-    win.doc.querySelector('[data-overs="1"]').click();
-    win.doc.querySelector('[data-wickets="1"]').click();
+    quickMatch(win, 'local');
     win.click('btn-start');
     await win.advance(100);
     const done = await drive(win, 380);
@@ -362,9 +470,7 @@ async function drive(win, maxSteps, partner) {
     const host = makeWindow(broker);
     const guest = makeWindow(broker);
     await flush();
-    host.doc.querySelector('[data-mode="online"]').click();
-    host.doc.querySelector('[data-overs="1"]').click();
-    host.doc.querySelector('[data-wickets="1"]').click();
+    quickMatch(host, 'online');
     host.click('btn-start'); // create room
     await flush(); await host.advance(100);
     const code = host.doc.getElementById('lobby-code').textContent.trim();
@@ -380,6 +486,34 @@ async function drive(win, maxSteps, partner) {
     assert(host.visible('btn-lobby-start'), 'host can start after guest joins');
     host.click('btn-lobby-start');
     await flush(); await host.advance(100); await guest.advance(100); await flush();
+    assert(host.visible('panel-toss') && guest.visible('panel-toss'), 'both at the toss');
+    assert(guest.doc.getElementById('toss-call-row').classList.contains('hidden') === false,
+      'guest calls the toss online');
+    assert(host.doc.getElementById('toss-call-row').classList.contains('hidden'),
+      'host waits for guest call');
+    guest.click('btn-toss-heads');
+    await flush();
+    for (let i = 0; i < 40 && !(host.visible('panel-order') && guest.visible('panel-order')); i++) {
+      await driveFlow(host);
+      await flush();
+      await driveFlow(guest);
+      await flush();
+      await host.advance(250); await guest.advance(250); await flush();
+    }
+    assert(host.visible('panel-order') && guest.visible('panel-order'),
+      'toss + pitch synced online, both at batting order');
+    // Guest reorders own XI (second team list) — host must see the sync.
+    const guestRows = guest.doc.querySelectorAll('.order-team')[1].querySelectorAll('.order-row');
+    const guestOpener = guestRows[0].querySelector('.order-name').textContent;
+    guestRows[0].querySelector('.order-move button:last-child').click();
+    await flush(); await host.advance(120); await guest.advance(120); await flush();
+    const hostGuestRows = host.doc.querySelectorAll('.order-team')[1].querySelectorAll('.order-row');
+    assert(hostGuestRows[0].querySelector('.order-name').textContent !== guestOpener,
+      'guest order_update synced to host');
+    guest.click('btn-order-confirm');
+    await flush(); await host.advance(120); await flush();
+    host.click('btn-order-confirm');
+    await flush(); await host.advance(150); await guest.advance(150); await flush();
     assert(host.visible('hud') && guest.visible('hud'), 'both players in the match');
     // Force the interactive window on the host to prove online sync:
     // host sends interactive_start, guest answers, host resolves.
@@ -421,19 +555,46 @@ async function drive(win, maxSteps, partner) {
       'host and guest agree on the result');
     assert.strictEqual(host.w.localStorage.length + guest.w.localStorage.length, 0,
       'localStorage untouched online');
+    const hostFinal = JSON.parse(host.w.sessionStorage.getItem('gully-cricket-clash:v1'));
+    assert(hostFinal.pitchMap.some((d) => d.variation), 'variation synced online');
+    assert(hostFinal.wagon.flat().some((e) => e.mode), 'shot mode synced online');
     console.log('  online room-code match: PASS');
   }
 
-  /* ---- v4 gestures: crease drag, swipe shot, bowling drag-aim + swipe-up ---- */
+  /* ---- v5 gestures: joystick, modes, swipe shot, variation + power ---- */
   {
     const win = makeWindow(makeBroker());
     await flush();
-    win.doc.querySelector('[data-mode="computer"]').click();
-    win.doc.querySelector('[data-overs="1"]').click();
-    win.doc.querySelector('[data-wickets="1"]').click();
-    win.click('btn-start'); // human bats first
+    quickMatch(win, 'computer');
+    win.doc.querySelector('[data-first="a"]').click(); // skip toss, human bats
+    win.click('btn-start');
+    await win.advance(120);
+    assert(win.visible('panel-pitch'), 'pitch screen when toss skipped');
+    win.click('btn-pitch-continue');
+    await win.advance(80);
+    win.click('btn-order-confirm');
     await win.advance(120);
     assert(win.visible('controls-batting'), 'batting overlay shows');
+    // Joystick: right = crease, up = FRONT footwork.
+    const joy = win.doc.getElementById('joystick');
+    joy.getBoundingClientRect = () => ({ left: 0, top: 0, width: 120, height: 120 });
+    win.pointer('pointerdown', 112, 60, 'joystick');
+    win.pointer('pointerup', 112, 60, 'joystick');
+    assert(parseFloat(win.doc.getElementById('crease-dot').style.left) > 55,
+      'joystick right moves crease');
+    win.pointer('pointerdown', 60, 8, 'joystick');
+    win.pointer('pointerup', 60, 8, 'joystick');
+    assert(win.doc.getElementById('joystick-foot-label').textContent.includes('FRONT'),
+      'joystick up = FRONT footwork');
+    win.pointer('pointerdown', 60, 112, 'joystick');
+    win.pointer('pointerup', 60, 112, 'joystick');
+    assert(win.doc.getElementById('joystick-foot-label').textContent.includes('BACK'),
+      'joystick down = BACK footwork');
+    // Mode buttons: tap selects.
+    win.click('btn-mode-loft');
+    assert(win.doc.getElementById('btn-mode-loft').classList.contains('selected'), 'Loft mode selected');
+    win.click('btn-mode-stroke');
+    assert(win.doc.getElementById('btn-mode-stroke').classList.contains('selected'), 'Stroke mode selected');
     // Crease drag BEFORE release moves the batsman (dot leaves centre).
     const dotBefore = win.doc.getElementById('crease-dot').style.left;
     win.pointer('pointerdown', 200, 300);
@@ -456,16 +617,37 @@ async function drive(win, maxSteps, partner) {
       balled = !!win.doc.querySelector('#hud-balls .ball-chip');
     }
     assert(balled, 'swipe shot resolved a ball');
-    console.log('  swipe batting + crease drag: PASS');
+    assert(!win.doc.getElementById('timing-strip').classList.contains('hidden') ||
+      win.doc.getElementById('timing-strip-label').textContent.length > 0,
+      'timing strip marker shown after shot');
+    console.log('  joystick + modes + swipe batting: PASS');
   }
   {
     const win = makeWindow(makeBroker());
     await flush();
-    win.doc.querySelector('[data-mode="computer"]').click();
+    quickMatch(win, 'computer');
     win.doc.querySelector('[data-first="b"]').click(); // computer bats, human bowls
     win.click('btn-start');
     await win.advance(120);
+    win.click('btn-pitch-continue');
+    await win.advance(80);
+    win.click('btn-order-confirm');
+    await win.advance(120);
     assert(win.visible('controls-bowling'), 'bowling controls show');
+    // Variation wheel selection.
+    win.doc.querySelector('[data-variation="googly"]').click();
+    assert(win.doc.querySelector('[data-variation="googly"]').classList.contains('selected'),
+      'googly selected in variation wheel');
+    assert(win.doc.getElementById('variation-desc').textContent.includes('Googly'),
+      'variation description shown');
+    // Bowling joystick aim.
+    const bjoy = win.doc.getElementById('bowl-joystick');
+    bjoy.getBoundingClientRect = () => ({ left: 0, top: 0, width: 120, height: 120 });
+    const aimJoyBefore = win.doc.getElementById('aim-readout').textContent;
+    win.pointer('pointerdown', 112, 20, 'bowl-joystick');
+    win.pointer('pointerup', 112, 20, 'bowl-joystick');
+    assert(win.doc.getElementById('aim-readout').textContent !== aimJoyBefore,
+      'bowling joystick moves aim');
     const aimBefore = win.doc.getElementById('aim-readout').textContent;
     // Drag on the pitch = exact aim.
     win.pointer('pointerdown', 200, 300);
@@ -483,7 +665,7 @@ async function drive(win, maxSteps, partner) {
     await win.advance(80);
     assert(!win.doc.getElementById('btn-bowl').classList.contains('releasing'),
       'tap during meter releases the ball');
-    console.log('  bowling drag-aim + swipe-up bowl: PASS');
+    console.log('  variation wheel + joystick aim + power meter: PASS');
   }
 
   /* ---- Interactive RUN/STAY chips appear; timeout resolves ---- */
@@ -505,10 +687,13 @@ async function drive(win, maxSteps, partner) {
         banner: null, commentary: 'Interactive test outcome.'
       });
     };
-    win.doc.querySelector('[data-mode="computer"]').click();
-    win.doc.querySelector('[data-overs="1"]').click();
-    win.doc.querySelector('[data-wickets="1"]').click();
+    quickMatch(win, 'computer');
+    win.doc.querySelector('[data-first="a"]').click();
     win.click('btn-start');
+    await win.advance(120);
+    win.click('btn-pitch-continue');
+    await win.advance(80);
+    win.click('btn-order-confirm');
     await win.advance(120);
     // Play a shot, then wait for the decision window.
     await win.advance(2400);
