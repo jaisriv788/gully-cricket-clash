@@ -692,6 +692,35 @@
     applyMuted(!GCC.audio.isMuted());
     if (!GCC.audio.isMuted()) GCC.audio.click();
   });
+  /* ---------------- Graphics quality (sessionStorage only) ---------------- */
+  var GRAPHICS_KEY = 'gully-cricket-clash:graphics';
+  function loadGraphics() {
+    try {
+      var v = sessionStorage.getItem(GRAPHICS_KEY);
+      return ['auto', 'high', 'medium', 'low'].indexOf(v) >= 0 ? v : 'auto';
+    } catch (e) { return 'auto'; }
+  }
+  function applyGraphics(setting, announce) {
+    try { sessionStorage.setItem(GRAPHICS_KEY, setting); } catch (e) {}
+    var sel = $('graphics-quality');
+    if (sel && sel.value !== setting) sel.value = setting;
+    if (GCC.render3d && GCC.render3d.setQuality) {
+      var q = GCC.render3d.setQuality(setting);
+      if (announce) toast('Graphics: ' + setting + ' (' + q.tier + ')', true);
+    } else if (announce) {
+      toast('Graphics: ' + setting + ' (applies to the 3D view)', true);
+    }
+  }
+  (function wireGraphics() {
+    var sel = $('graphics-quality');
+    if (!sel) return;
+    sel.value = loadGraphics();
+    sel.addEventListener('change', function () {
+      GCC.audio.unlock();
+      applyGraphics(sel.value, true);
+      GCC.audio.click();
+    });
+  })();
   function buildGuide() {
     var shotsBody = document.querySelector('#guide-shots tbody');
     if (shotsBody && !shotsBody.children.length) {
@@ -3948,6 +3977,7 @@
   function boot() {
     resize();
     applyMuted(loadMuted());
+    applyGraphics(loadGraphics(), false);
     buildGuide();
     buildFieldButtons();
     buildVariationWheel();

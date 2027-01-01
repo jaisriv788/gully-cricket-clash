@@ -499,4 +499,169 @@ console.log('  v3 fields/aim/crease/shots: PASS');
   console.log('  v5 2D fallback: PASS');
 }
 
+
+// --- V6 graphics: instancing, PBR, reflection, emissive, fog, post ---
+{
+  const targetLog = [];
+  let currentTarget = null, disposed = false;
+  const richRenderer = () => ({
+    shadowMap: {}, capabilities: { getMaxAnisotropy: () => 8 },
+    state: { buffers: { depth: { setMask() {} } } },
+    setSize() {}, setPixelRatio() {}, clear() {},
+    setRenderTarget(rt) { currentTarget = rt; },
+    getRenderTarget() { return currentTarget; },
+    render(scene, camera) {
+      assert(scene && camera);
+      targetLog.push(currentTarget ? 'rt' : 'screen');
+    },
+    dispose() { disposed = true; }
+  });
+  const gfx = createScene3D(THREE, {}, {
+    rendererFactory: richRenderer, quality: 'high',
+    deviceHints: { mobile: false, cores: 8, deviceMemory: 8 }
+  });
+  gfx.resize(1280, 720);
+  let gnow = 5000;
+  const gframes = (state, n, step = 16) => {
+    for (let i = 0; i < n; i++) { gnow += step; gfx.draw(state, gnow); }
+  };
+  gframes({ ...base, phase: 'idle', phaseStart: gnow, menuMode: true, excitement: 0 }, 8);
+  let info = gfx.graphicsInfo();
+  const highInstances = info.totalInstances, highDrawCalls = info.drawCallsEstimate;
+  assert.strictEqual(info.quality.tier, 'high');
+  assert.strictEqual(info.quality.counts.crowd, 3600, 'instanced crowd count');
+  assert.strictEqual(info.quality.counts.grass, 7000, 'instanced grass count');
+  assert.strictEqual(info.quality.counts.seats, 2400, 'instanced seats count');
+  assert(info.totalInstances > 14000, 'total instances=' + info.totalInstances);
+  const instNames = info.instanced.map((i) => i.name);
+  for (const name of ['crowd-bodies', 'crowd-heads', 'seats', 'grass-tufts',
+    'roof-flags', 'trees', 'confetti', 'boundary-padding',
+    'boundary-led-strip', 'ad-board-posts', 'floodlight-bulbs']) {
+    assert(instNames.includes(name), 'instanced mesh present: ' + name);
+  }
+  assert(instNames.filter((n) => n.startsWith('ad-boards-')).length === 6,
+    'ad boards instanced per artwork');
+  assert(info.drawCallsEstimate < 569,
+    'draw calls below v5 meshes: ' + info.drawCallsEstimate);
+  // PBR: maps on materials, environment, physical helmet + visor.
+  assert(info.pbrMaterials > 80, 'PBR materials with rough+normal: ' + info.pbrMaterials);
+  assert(info.envApplied && gfx._test.scene.environment, 'PMREM/env applied');
+  assert(gfx._test.pitchMat.roughnessMap && gfx._test.pitchMat.normalMap, 'pitch PBR maps');
+  assert(gfx._test.groundMat.roughnessMap && gfx._test.groundMat.normalMap, 'grass PBR maps');
+  const helmetMat = gfx._test.cast[1].mats.helmet;
+  assert(helmetMat.isMeshPhysicalMaterial && helmetMat.clearcoat > 0.5, 'helmet clearcoat PBR');
+  let visors = 0;
+  gfx._test.scene.traverse((o) => { if (o.userData.gfxName === 'helmet-visor') visors++; });
+  assert(visors >= 2, 'helmet visors present: ' + visors);
+  // Volumetric fog layers.
+  assert(gfx._test.scene.fog.isFogExp2, 'FogExp2 base layer');
+  assert.strictEqual(info.shafts, 4, 'four volumetric shafts');
+  assert.strictEqual(info.hazeLayers, 3, 'ground haze layers');
+  assert.strictEqual(info.dust, 900, 'dust motes');
+  assert(gfx._test.shaftMeshes.every((m) => m.visible), 'shafts visible on high');
+  // Planar reflection runs and is sized by tier.
+  assert(info.reflection.enabled && info.reflection.size === 512, 'reflection 512 on high');
+  assert(info.reflection.updates > 0, 'reflection rendered: ' + info.reflection.updates);
+  assert(targetLog.includes('rt') && targetLog.includes('screen'),
+    'reflection/composer render targets used');
+  gfx.setPitch('hard');
+  assert(gfx.graphicsInfo().reflection.strength > 0.25, 'hard pitch stronger reflection');
+  gfx.setPitch('dusty');
+  assert(gfx.graphicsInfo().reflection.strength < 0.1, 'dusty pitch weaker reflection');
+  gfx.setPitch('flat');
+  // Composer: passes order + grading uniforms + blur response.
+  assert(info.composer.enabled, 'composer enabled on high');
+  assert.deepStrictEqual(info.composer.passes,
+    ['scene', 'motion-blur', 'colour-grade'], 'composer pass order');
+  assert(info.composer.grade.saturation > 1 && info.composer.grade.vignette > 0,
+    'colour grade uniforms set');
+  let sawBlur = false, maxBlur = 0;
+  const outcomeState = { ...base, phase: 'outcome', phaseStart: gnow,
+    outcomeMs: 2400, shotDirection: 'straight', swingStartedAt: gnow - 80,
+    outcomeSeq: 991, excitement: 1,
+    outcome: { runs: 6, wicket: false, dismissal: null, extra: null, shotName: 'Straight drive', loft: true } };
+  for (let i = 0; i < 90; i++) {
+    gnow += 16;
+    gfx.draw({ ...outcomeState, phaseStart: gnow - i * 16 }, gnow);
+    const ci = gfx.graphicsInfo().composer;
+    if (ci.lastPasses.includes('motion-blur')) sawBlur = true;
+    maxBlur = Math.max(maxBlur, ci.blurStrength);
+  }
+  assert(sawBlur && maxBlur > 0.01, 'motion blur responds to ball/camera motion: ' + maxBlur);
+  // Emissive animation: celebration boosts boards/lamps/screen/strip.
+  const calm = gfx.graphicsInfo().emissive;
+  gframes({ ...base, phase: 'idle', phaseStart: gnow, excitement: 0 }, 30);
+  const calmInfo = gfx.graphicsInfo().emissive;
+  gframes({ ...base, phase: 'idle', phaseStart: gnow, excitement: 1 }, 30);
+  const hotInfo = gfx.graphicsInfo().emissive;
+  assert(hotInfo.lamps > calmInfo.lamps, 'floodlight emissive boosts');
+  assert(hotInfo.screen > calmInfo.screen, 'screen emissive boosts');
+  assert(hotInfo.boundaryStrip !== calmInfo.boundaryStrip, 'boundary strip animates');
+  assert(hotInfo.boards[0] > 0.4, 'LED boards emissive');
+  // LED bails flash on a wicket.
+  gframes({ ...base, phase: 'outcome', phaseStart: gnow, outcomeMs: 2400,
+    outcomeSeq: 992, shotDirection: null,
+    outcome: { runs: 0, wicket: true, dismissal: 'bowled', extra: null, shotName: 'No shot' } }, 40);
+  assert(Math.max(...gfx.graphicsInfo().emissive.bails) > 1,
+    'LED bails flash on wicket');
+  // Quality tiers gate counts/effects.
+  gfx.setQuality('medium');
+  info = gfx.graphicsInfo();
+  assert.strictEqual(info.quality.counts.crowd, 2200, 'medium crowd count');
+  assert.strictEqual(info.quality.counts.grass, 3500, 'medium grass count');
+  assert.strictEqual(info.reflection.size, 256, 'medium reflection 256');
+  assert.strictEqual(info.reflection.every, 2, 'medium reflection throttled');
+  assert.strictEqual(info.composer.blurTaps, 5, 'medium blur taps');
+  gfx.resize(1280, 720);
+  assert.strictEqual(gfx._test.reflector.rt.width, 256, 'reflection target resized');
+  assert(gfx._test.composer.sceneRT.width > 1000, 'composer target sized');
+  gfx.setQuality('low');
+  info = gfx.graphicsInfo();
+  assert.strictEqual(info.composer.enabled, false, 'low: no composer');
+  assert.strictEqual(info.reflection.enabled, false, 'low: no reflection');
+  assert(gfx._test.shaftMeshes.every((m) => !m.visible), 'low: shafts off');
+  assert.strictEqual(gfx._test.reflector.mesh.visible, false, 'low: reflector hidden');
+  const updatesBefore = gfx.graphicsInfo().reflection.updates;
+  gframes({ ...base, phase: 'idle', phaseStart: gnow }, 6);
+  assert.strictEqual(gfx.graphicsInfo().reflection.updates, updatesBefore,
+    'low: reflection not rendered');
+  assert.deepStrictEqual(gfx.graphicsInfo().composer.lastPasses, ['direct'],
+    'low: direct render');
+  gfx.setQuality('high');
+  assert.strictEqual(gfx.graphicsInfo().quality.counts.crowd, 3600, 'high restores counts');
+  // Resize + dispose.
+  gfx.resize(390, 844);
+  assert(gfx._test.composer.sceneRT.height > gfx._test.composer.sceneRT.width,
+    'composer follows portrait resize');
+  gfx.dispose();
+  assert(disposed, 'dispose reaches renderer');
+  console.log('  v6 instancing/PBR/reflection/emissive/fog/post: PASS' +
+    ' (high instances=' + highInstances + ', drawCalls~' + highDrawCalls + ' vs v5 569)');
+}
+// Auto tier detection + FPS downgrade.
+{
+  const stub = () => ({ shadowMap: {}, setSize() {}, setPixelRatio() {},
+    render() {}, dispose() {} });
+  const mobile = createScene3D(THREE, {}, { rendererFactory: stub,
+    deviceHints: { mobile: true, cores: 8, deviceMemory: 8, devicePixelRatio: 2 } });
+  assert.strictEqual(mobile.getQuality().tier, 'medium', 'auto: phone -> medium');
+  const weak = createScene3D(THREE, {}, { rendererFactory: stub,
+    deviceHints: { mobile: true, cores: 2, deviceMemory: 2 } });
+  assert.strictEqual(weak.getQuality().tier, 'low', 'auto: weak device -> low');
+  const auto = createScene3D(THREE, {}, { rendererFactory: stub,
+    deviceHints: { mobile: false, cores: 8, deviceMemory: 8 } });
+  assert.strictEqual(auto.getQuality().tier, 'high', 'auto: desktop -> high');
+  let anow = 1000;
+  for (let i = 0; i < 950; i++) {
+    anow += 50; // sustained 20fps
+    auto.draw({ ...base, phase: 'idle', phaseStart: anow, menuMode: true }, anow);
+  }
+  const aq = auto.getQuality();
+  assert(aq.downgrades >= 1 && aq.tier !== 'high',
+    'auto FPS downgrade: ' + JSON.stringify(aq));
+  auto.setQuality('high');
+  assert.strictEqual(auto.getQuality().tier, 'high', 'manual high pins tier');
+  console.log('  v6 quality tiers/auto-downgrade: PASS (auto ended ' + aq.tier + ')');
+}
+
 console.log('scene3d.test.mjs PASS (renders=' + renders + ', meshes=' + meshes + ')');

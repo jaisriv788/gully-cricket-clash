@@ -945,3 +945,8 @@ button:disabled { opacity: 0.45; pointer-events: none; }
   #commentary { bottom: calc(104px + var(--safe-bottom)); }
   .bowl-layout { max-height: calc(100dvh - 150px); }
 }
+
+/* V6 graphics quality row (menu) */
+.graphics-row { display: flex; align-items: center; gap: 10px; margin-top: 14px; }
+.graphics-row label { font-weight: 700; color: rgba(255,255,255,0.85); white-space: nowrap; }
+.graphics-row select { flex: 1; min-height: 44px; border-radius: 10px; border: 1px solid rgba(255,255,255,0.25); background: rgba(10,30,60,0.85); color: #fff; padding: 8px 10px; font-size: 15px; }

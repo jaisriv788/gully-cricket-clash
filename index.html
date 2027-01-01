@@ -106,6 +106,15 @@
     </button>
   </div>
   <button id="btn-guide-menu" class="btn primary big guide-menu-btn">📖 How to Play — shot combos &amp; controls</button>
+  <div class="graphics-row">
+    <label for="graphics-quality">🎨 Graphics</label>
+    <select id="graphics-quality" aria-label="Graphics quality">
+      <option value="auto" selected>Auto (recommended)</option>
+      <option value="high">High — reflections, motion blur, fog</option>
+      <option value="medium">Medium — lighter effects</option>
+      <option value="low">Low — fastest, plain render</option>
+    </select>
+  </div>
   <p class="fineprint">Landscape joystick + Defence/Stroke/Loft · Keyboard on PC · Refresh-safe, nothing is stored after you close the tab.</p>
 </section>
 
@@ -353,6 +362,9 @@
 
     <h3>🎥 Camera &amp; saving</h3>
     <p>Press <strong>C</strong> or 🎥: Broadcast → Batting → Wide. If 3D/WebGL is unavailable the 2D fallback plays the same game. Refresh restores your exact screen; closing the tab deletes everything.</p>
+
+    <h3>🎨 Graphics quality</h3>
+    <p>The night stadium uses instanced crowd/grass, PBR materials, planar pitch reflection, emissive LED lighting, volumetric floodlight fog, and motion blur with colour grading. <strong>Auto</strong> (menu) picks a level for your device and steps down if the frame rate drops; <strong>High / Medium / Low</strong> pin it. The choice is kept only for this tab session.</p>
 
     <h3>💡 Tips</h3>
     <ul>

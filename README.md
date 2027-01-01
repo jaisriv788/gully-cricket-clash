@@ -39,7 +39,7 @@ chooses (timeouts default call=heads, choice=bat).
 **Batting order:** both XIs shown; reorder yours with ▲▼, then confirm
 (online: each reorders their own XI, both must confirm, host starts).
 
-## Controls (v5)
+## Controls (v5, graphics v6)
 
 Landscape-first match layout: **virtual joystick bottom-left**,
 **Defence / Stroke / Loft** buttons bottom-right, **timing strip** across
@@ -103,6 +103,21 @@ Play** in game for the full guide with shot/field/variation tables.
   and run outs get a slow-motion **replay** (tap/key/SKIP to skip).
 - **C** / 🎥 camera: Broadcast → Batting → Wide. 3D broadcast scene
   (Three.js) with automatic 2D canvas fallback — same game either way.
+
+## Graphics (v6)
+
+The 3D night stadium uses **procedural instancing** (crowd, seats, grass
+tufts, flags, floodlight bulbs, ad boards, confetti — thousands of
+instances in a handful of draws), **PBR materials** with canvas-generated
+albedo/roughness/normal maps and PMREM environment lighting, **planar
+reflection** on the polished pitch strip, **emissive lighting** (LED
+boards/ribbon, floodlights, big screen, LED bails), **volumetric fog**
+(FogExp2 + floodlight shafts + ground haze + dust motes), and **motion
+blur with colour grading** (velocity blur, ACES, lift/gamma/gain split
+tone, vignette, grain, FXAA-lite). Menu **Graphics: Auto / High / Medium /
+Low** — Auto picks a tier for the device and steps down if FPS drops;
+Low renders direct with no post/reflection for weak phones. The choice
+lives in sessionStorage only, like everything else.
 
 ## Tech
 

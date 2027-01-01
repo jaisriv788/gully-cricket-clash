@@ -308,6 +308,18 @@ async function drive(win, maxSteps, partner) {
     assert.strictEqual(win.doc.querySelectorAll('.shot-mode-btn').length, 3, 'Defence/Stroke/Loft buttons');
     assert(win.doc.getElementById('btn-mode-stroke').classList.contains('selected'),
       'Stroke selected by default');
+    // v6: graphics quality select persists in sessionStorage only.
+    const gfxSel = win.doc.getElementById('graphics-quality');
+    assert(gfxSel, 'graphics quality select in menu');
+    assert.deepStrictEqual([...gfxSel.options].map((o) => o.value),
+      ['auto', 'high', 'medium', 'low'], 'graphics options');
+    gfxSel.value = 'low';
+    gfxSel.dispatchEvent(new win.w.Event('change', { bubbles: true }));
+    await win.advance(20);
+    assert.strictEqual(win.w.sessionStorage.getItem('gully-cricket-clash:graphics'),
+      'low', 'graphics choice in sessionStorage');
+    assert(guideText.includes('Graphics quality') && guideText.includes('motion blur'),
+      'guide explains graphics quality');
     const varBtns = win.doc.querySelectorAll('.variation-btn');
     assert.strictEqual(varBtns.length, win.w.GCC.VARIATIONS.length,
       'variation wheel has every GCC.VARIATIONS entry');
